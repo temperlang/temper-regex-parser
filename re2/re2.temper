@@ -1,0 +1,904 @@
+// The RE2 dialect, which CEL's matches() uses, translated into std/regex nodes
+// that mean the same on every backend. What std/regex can't say that way, such
+// as (?m)'s line anchors or \B, is an error rather than an approximation.
+
+let { ... } = import("std/regex");
+let { ... } = import("../shared");
+
+// The largest count in {n}, {n,}, or {n,m}, as in RE2, and the most code
+// points and classes a pattern may hold once its repeats are expanded, as some
+// backends do. This also covers RE2's own limit on nested repeats.
+let maxRe2Size = 1000;
+
+// How deep groups may nest, so that parsing, and backends, don't run out of
+// stack.
+let maxRe2Depth = 100;
+
+let maxCodePoint = 0x10FFFF;
+
+// How big a node gets once its repeats are expanded, up to just past
+// maxRe2Size.
+let expandedSize(node: RegexNode): Int {
+  let limit = maxRe2Size + 1;
+  when (node) {
+    is CodePoints -> node.value.countBetween(String.begin, node.value.end).min(limit);
+    is Sequence -> sumOfSizes(node.items);
+    is Or -> sumOfSizes(node.items);
+    is Repeat -> (expandedSize(node.item) * (node.max ?? node.min).max(1)).min(limit);
+    else -> 1;
+  }
+}
+
+let sumOfSizes(items: List<RegexNode>): Int {
+  var size = 0;
+  for (let item of items) {
+    size = (size + expandedSize(item)).min(maxRe2Size + 1);
+  }
+  size
+}
+
+// Sets of code points are lists of ranges, as [lo, hi, lo, hi, ...], sorted
+// and neither overlapping nor touching.
+
+let hasCode(ranges: List<Int>, code: Int): Boolean {
+  for (var i = 0; i < ranges.length; i += 2) {
+    if (ranges[i] <= code && code <= ranges[i + 1]) {
+      return true;
+    }
+  }
+  false
+}
+
+let withRange(ranges: List<Int>, lo: Int, hi: Int): List<Int> {
+  let out = new ListBuilder<Int>();
+  var newLo = lo;
+  var newHi = hi;
+  var placed = false;
+  for (var i = 0; i < ranges.length; i += 2) {
+    let a = ranges[i];
+    let b = ranges[i + 1];
+    if (b + 1 < newLo) {
+      out.add(a);
+      out.add(b);
+    } else if (newHi + 1 < a) {
+      if (!placed) {
+        out.add(newLo);
+        out.add(newHi);
+        placed = true;
+      }
+      out.add(a);
+      out.add(b);
+    } else {
+      newLo = newLo.min(a);
+      newHi = newHi.max(b);
+    }
+  }
+  if (!placed) {
+    out.add(newLo);
+    out.add(newHi);
+  }
+  out.toList()
+}
+
+let union(a: List<Int>, b: List<Int>): List<Int> {
+  var out = a;
+  for (var i = 0; i < b.length; i += 2) {
+    out = withRange(out, b[i], b[i + 1]);
+  }
+  out
+}
+
+let complement(ranges: List<Int>): List<Int> {
+  let out = new ListBuilder<Int>();
+  var next = 0;
+  for (var i = 0; i < ranges.length; i += 2) {
+    if (ranges[i] > next) {
+      out.add(next);
+      out.add(ranges[i] - 1);
+    }
+    next = ranges[i + 1] + 1;
+  }
+  if (next <= maxCodePoint) {
+    out.add(next);
+    out.add(maxCodePoint);
+  }
+  out.toList()
+}
+
+// RE2's simple case folding of a set of ASCII code points: each letter's
+// other case, and the Kelvin sign (U+212A) with k and the long s (U+017F)
+// with s, the only code points past ASCII that fold to ASCII letters.
+let foldAscii(ranges: List<Int>): List<Int> {
+  var out = ranges;
+  for (var i = 0; i < ranges.length; i += 2) {
+    let upperLo = ranges[i].max(char"A");
+    let upperHi = ranges[i + 1].min(char"Z");
+    if (upperLo <= upperHi) {
+      out = withRange(out, upperLo + 32, upperHi + 32);
+    }
+    let lowerLo = ranges[i].max(char"a");
+    let lowerHi = ranges[i + 1].min(char"z");
+    if (lowerLo <= lowerHi) {
+      out = withRange(out, lowerLo - 32, lowerHi - 32);
+    }
+  }
+  if (hasCode(out, char"k")) {
+    out = withRange(out, 0x212A, 0x212A);
+  }
+  if (hasCode(out, char"s")) {
+    out = withRange(out, 0x17F, 0x17F);
+  }
+  out
+}
+
+// The members of \d, \s, or \w, which are ASCII in RE2. Its \s has no \v.
+let perlRanges(letter: Char): List<Int> {
+  when (letter) {
+    char"d", char"D" -> [0x30, 0x39];
+    char"s", char"S" -> [0x9, 0xA, 0xC, 0xD, 0x20, 0x20];
+    else -> [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A];
+  }
+}
+
+// The members of a POSIX class like [:alpha:], or null for an unknown name.
+let posixRanges(name: String): List<Int>? {
+  when (name) {
+    "alnum" -> [0x30, 0x39, 0x41, 0x5A, 0x61, 0x7A];
+    "alpha" -> [0x41, 0x5A, 0x61, 0x7A];
+    "ascii" -> [0x0, 0x7F];
+    "blank" -> [0x9, 0x9, 0x20, 0x20];
+    "cntrl" -> [0x0, 0x1F, 0x7F, 0x7F];
+    "digit" -> [0x30, 0x39];
+    "graph" -> [0x21, 0x7E];
+    "lower" -> [0x61, 0x7A];
+    "print" -> [0x20, 0x7E];
+    "punct" -> [0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x60, 0x7B, 0x7E];
+    "space" -> [0x9, 0xD, 0x20, 0x20];
+    "upper" -> [0x41, 0x5A];
+    "word" -> [0x30, 0x39, 0x41, 0x5A, 0x5F, 0x5F, 0x61, 0x7A];
+    "xdigit" -> [0x30, 0x39, 0x41, 0x46, 0x61, 0x66];
+    else -> null;
+  }
+}
+
+// A set as code parts: single code points together first, then ranges.
+// Surrogates are left out, since no text holds them.
+let codeParts(ranges: List<Int>): List<CodePart> {
+  let singles = new StringBuilder();
+  let parts = new ListBuilder<CodePart>();
+  let add(lo: Int, hi: Int): Void {
+    if (hi - lo < 2) {
+      for (var code = lo; code <= hi; code += 1) {
+        singles.appendCodePoint(code) orelse panic();
+      }
+    } else {
+      parts.add(new CodeRange(lo, hi));
+    }
+  }
+  for (var i = 0; i < ranges.length; i += 2) {
+    let lo = ranges[i];
+    let hi = ranges[i + 1];
+    if (hi < 0xD800 || lo > 0xDFFF) {
+      add(lo, hi);
+    } else {
+      if (lo < 0xD800) {
+        add(lo, 0xD7FF);
+      }
+      if (hi > 0xDFFF) {
+        add(0xE000, hi);
+      }
+    }
+  }
+  let text = singles.toString();
+  if (!text.isEmpty) {
+    parts.add(new CodePoints(text), 0);
+  }
+  parts.toList()
+}
+
+// A set as a node: a single code point is just that, and a set is negated
+// where that makes it shorter, as for [^a] or \D.
+let setNode(ranges: List<Int>): RegexNode {
+  if (ranges.length == 2 && ranges[0] == ranges[1]) {
+    return new CodePoints(String.fromCodePoint(ranges[0]) orelse panic());
+  }
+  let others = complement(ranges);
+  // Not an empty negated set for all code points, which C# reads as any
+  // UTF-16 unit.
+  if (!others.isEmpty && others.length < ranges.length) {
+    new CodeSet(codeParts(others), true)
+  } else {
+    new CodeSet(codeParts(ranges), false)
+  }
+}
+
+let isHexDigit(c: Char): Boolean {
+  isAsciiDigit(c) || (c >= char"a" && c <= char"f") || (c >= char"A" && c <= char"F")
+}
+
+let hexValue(c: Char): Int {
+  if (isAsciiDigit(c)) {
+    c - char"0"
+  } else if (c >= char"a") {
+    c - char"a" + 10
+  } else {
+    c - char"A" + 10
+  }
+}
+
+let isCodePoint(c: Int): Boolean {
+  do {
+    String.fromCodePoint(c);
+    true
+  } orelse false
+}
+
+let isUpper(c: Char): Boolean {
+  c >= char"A" && c <= char"Z"
+}
+
+let isOctalDigit(c: Char): Boolean {
+  c >= char"0" && c <= char"7"
+}
+
+// RE2's capture names, ASCII only, which every RE2 version accepts.
+let isGroupName(name: String): Boolean {
+  if (name.isEmpty) {
+    return false;
+  }
+  for (let c of name) {
+    if (!isAsciiLetter(c) && !isAsciiDigit(c) && c != char"_") {
+      return false;
+    }
+  }
+  true
+}
+
+// The flags that (?imsU) sets, which last to the end of the group.
+class Re2Flags(
+  // i: letters match in either case.
+  public foldCase: Boolean,
+  // m: ^ and $ match at lines, which isn't supported.
+  public multiLine: Boolean,
+  // s: . matches \n too.
+  public dotAll: Boolean,
+  // U: x* is lazy and x*? greedy.
+  public ungreedy: Boolean,
+) {}
+
+// Parses RE2 patterns, throwing a RegexSyntaxError at the first error.
+class Re2Parser(public chars: String) {
+  public var pos: StringIndex = String.begin;
+  private var depth: Int = 0;
+  private var flags: Re2Flags = new Re2Flags(false, false, false, false);
+  private let names: ListBuilder<String> = new ListBuilder<String>();
+
+  // The error at index, for `throw fail(...)`.
+  private fail(at: StringIndex, message: String): RegexSyntaxError {
+    syntaxErrorAt(chars.countBetween(String.begin, at), message)
+  }
+
+  private isDone(): Boolean {
+    chars.end <= pos
+  }
+
+  // Only call this when !isDone().
+  private peek(): Char {
+    chars[pos]
+  }
+
+  private read(): Char {
+    let ret = peek();
+    pos = chars.next(pos);
+    ret
+  }
+
+  private matchChar(c: Char): Boolean {
+    if (!isDone() && peek() == c) {
+      pos = chars.next(pos);
+      true
+    } else {
+      false
+    }
+  }
+
+  // Whether the code point after the next one is c.
+  private secondIs(c: Char): Boolean {
+    let after = chars.next(pos);
+    chars.hasIndex(after) && chars[after] == c
+  }
+
+  public readAll(): RegexNode throws RegexSyntaxError {
+    let result = try readBranches();
+    if (!isDone()) {
+      throw fail(pos, "unmatched ')'");
+    }
+    if (expandedSize(result) > maxRe2Size) {
+      throw fail(String.begin, "patterns that expand to more than ${maxRe2Size} code points and classes are not supported");
+    }
+    result
+  }
+
+  private readBranches(): RegexNode throws RegexSyntaxError {
+    let branches = new ListBuilder<RegexNode>();
+    while (true) {
+      let branch = try readBranch();
+      when (branch) {
+        // A group like (a|b) in (a|b)|c needs no nesting.
+        is Or -> branches.addAll(branch.items);
+        else -> branches.add(branch);
+      }
+      if (!matchChar(char"|")) {
+        break;
+      }
+    }
+    if (branches.length == 1) {
+      branches[0]
+    } else {
+      new Or(branches.toList())
+    }
+  }
+
+  private readBranch(): RegexNode throws RegexSyntaxError {
+    let items = new ListBuilder<RegexNode>();
+    // Adjacent code points merge into one CodePoints.
+    let text = new StringBuilder();
+    let flush(): Void {
+      if (!text.toString().isEmpty) {
+        items.add(new CodePoints(text.toString()));
+        text.clear();
+      }
+    }
+    let add(node: RegexNode): Void {
+      when (node) {
+        is CodePoints -> text.append(node.value);
+        // A group like (b.) in a(b.)c needs no nesting.
+        is Sequence -> do {
+          for (let item of node.items) {
+            add(item);
+          }
+        }
+        else -> do {
+          flush();
+          items.add(node);
+        }
+      }
+    }
+    while (!isDone() && peek() != char"|" && peek() != char")") {
+      if (peek() == char"\\" && secondIs(char"Q")) {
+        // \Q...\E is literal, and a repeat after it repeats its last code point.
+        pos = chars.next(chars.next(pos));
+        var last: RegexNode? = null;
+        while (!isDone()) {
+          if (peek() == char"\\" && secondIs(char"E")) {
+            pos = chars.next(chars.next(pos));
+            break;
+          }
+          let previous = last;
+          if (previous != null) {
+            add(previous);
+          }
+          let start = pos;
+          last = try literal(start, read());
+        }
+        let final = last;
+        if (final != null) {
+          add(try readQuantifier(final));
+        }
+        continue;
+      }
+      let atom = try readAtom();
+      if (atom != null) {
+        add(try readQuantifier(atom));
+      }
+    }
+    flush();
+    if (items.length == 1) {
+      items[0]
+    } else {
+      // An empty branch is an empty sequence, which matches the empty string.
+      new Sequence(items.toList())
+    }
+  }
+
+  // An atom, or null for flags like (?i) that apply to what follows.
+  private readAtom(): RegexNode? throws RegexSyntaxError {
+    let start = pos;
+    let c = read();
+    when (c) {
+      char"(" -> try readGroup(start);
+      char"[" -> try readClass();
+      char"." -> setNode(if (flags.dotAll) { [0, maxCodePoint] } else { complement([0xA, 0xA]) });
+      char"^" -> do {
+        if (flags.multiLine) {
+          throw fail(start, "'^' in multi-line mode (?m) is not supported; use \\A for the start of the text");
+        }
+        Begin
+      }
+      char"$" -> do {
+        if (flags.multiLine) {
+          throw fail(start, "'$' in multi-line mode (?m) is not supported; use \\z for the end of the text");
+        }
+        End
+      }
+      char"\\" -> try readEscape(start);
+      char"*", char"+", char"?" -> throw fail(start, "nothing to repeat before '${charText(c)}'");
+      char"{" -> do {
+        let end = repeatEnd(start);
+        if (end != null) {
+          throw fail(start, "nothing to repeat before '${chars.slice(start, end)}'");
+        }
+        // Braces that aren't a repeat are literal.
+        try literal(start, c)
+      }
+      else -> try literal(start, c);
+    }
+  }
+
+  // A code point as a node, under the current flags.
+  private literal(start: StringIndex, c: Char): RegexNode throws RegexSyntaxError {
+    if (!isCodePoint(c)) {
+      throw fail(start, "invalid code point ${c.toString(16)}");
+    }
+    setNode(try classItem([], [c, c], false, start))
+  }
+
+  // Adds a class item's members to a class's, folding case where the flags
+  // say to before negating, as RE2 does.
+  private classItem(
+    ranges: List<Int>,
+    members: List<Int>,
+    negated: Boolean,
+    start: StringIndex,
+  ): List<Int> throws RegexSyntaxError {
+    var item = members;
+    if (flags.foldCase) {
+      for (var i = 0; i < members.length; i += 2) {
+        if (members[i + 1] >= 0x80) {
+          let code = members[i].max(0x80);
+          throw fail(start, "case-insensitive matching of non-ASCII ${charText(code)} is not supported yet");
+        }
+      }
+      item = foldAscii(item);
+    }
+    if (negated) {
+      item = complement(item);
+    }
+    union(ranges, item)
+  }
+
+  // Where the repeat {n}, {n,}, or {n,m} that starts at index ends, or null
+  // if there isn't one there, so the brace is literal.
+  private repeatEnd(at: StringIndex): StringIndex? {
+    var i = at;
+    if (!chars.hasIndex(i) || chars[i] != char"{") {
+      return null;
+    }
+    i = chars.next(i);
+    var digits = false;
+    while (chars.hasIndex(i) && isAsciiDigit(chars[i])) {
+      i = chars.next(i);
+      digits = true;
+    }
+    if (!digits) {
+      return null;
+    }
+    if (chars.hasIndex(i) && chars[i] == char",") {
+      i = chars.next(i);
+      while (chars.hasIndex(i) && isAsciiDigit(chars[i])) {
+        i = chars.next(i);
+      }
+    }
+    if (chars.hasIndex(i) && chars[i] == char"}") {
+      chars.next(i)
+    } else {
+      null
+    }
+  }
+
+  private atQuantifier(): Boolean {
+    if (isDone()) {
+      return false;
+    }
+    let c = peek();
+    c == char"*" || c == char"+" || c == char"?" || repeatEnd(pos) != null
+  }
+
+  private readQuantifier(atom: RegexNode): RegexNode throws RegexSyntaxError {
+    let start = pos;
+    var min = 0;
+    var max: Int? = null;
+    if (matchChar(char"*")) {
+      // Zero or more.
+    } else if (matchChar(char"+")) {
+      min = 1;
+    } else if (matchChar(char"?")) {
+      max = 1;
+    } else if (repeatEnd(pos) != null) {
+      read();
+      min = try readCount(start);
+      max = if (matchChar(char",")) {
+        if (!isDone() && isAsciiDigit(peek())) { try readCount(start) } else { null }
+      } else {
+        min
+      };
+      read();
+      let most = max;
+      if (most != null && min > most) {
+        throw fail(start, "quantifier {${min},${most}} has min greater than max");
+      }
+    } else {
+      return atom;
+    }
+    let lazy = matchChar(char"?");
+    if (atQuantifier()) {
+      throw fail(pos, "a repeat can't follow another repeat; put the first in (?:...)");
+    }
+    new Repeat(atom, min, max, lazy != flags.ungreedy)
+  }
+
+  // Digits, which repeatEnd has checked are there.
+  private readCount(start: StringIndex): Int throws RegexSyntaxError {
+    var count = 0;
+    while (!isDone() && isAsciiDigit(peek())) {
+      // Stop growing past the limit, so the count can't overflow.
+      if (count <= maxRe2Size) {
+        count = count * 10 + read() - char"0";
+      } else {
+        read();
+      }
+    }
+    if (count > maxRe2Size) {
+      throw fail(start, "repeat counts above ${maxRe2Size} are not supported");
+    }
+    count
+  }
+
+  // After "(": a group, a named group, or flags, which give null.
+  private readGroup(start: StringIndex): RegexNode? throws RegexSyntaxError {
+    if (depth == maxRe2Depth) {
+      throw fail(start, "groups nested more than ${maxRe2Depth} deep are not supported");
+    }
+    if (!matchChar(char"?")) {
+      return try readGroupBody(flags);
+    }
+    if (isDone()) {
+      throw fail(pos, "missing ')'");
+    }
+    let c = peek();
+    if (c == char"=" || c == char"!" || (c == char"<" && (secondIs(char"=") || secondIs(char"!")))) {
+      throw fail(start, "lookaround is not supported");
+    }
+    if (c == char"P" || c == char"<") {
+      if (c == char"P") {
+        read();
+        if (matchChar(char"=")) {
+          throw fail(start, "backreferences are not supported");
+        }
+        if (isDone() || peek() != char"<") {
+          throw fail(start, "invalid group syntax after '(?'");
+        }
+      }
+      read();
+      // Names are checked, but groups don't capture: matches() needs no
+      // captures, and std/regex's capture names are narrower than RE2's.
+      let nameStart = pos;
+      while (!isDone() && peek() != char">") {
+        read();
+      }
+      let name = chars.slice(nameStart, pos);
+      if (!matchChar(char">") || !isGroupName(name)) {
+        throw fail(start, "invalid group name");
+      }
+      for (let seen of names.toList()) {
+        if (seen == name) {
+          throw fail(start, "duplicate group name ${name}");
+        }
+      }
+      names.add(name);
+      return try readGroupBody(flags);
+    }
+    // Flags, as (?i) or (?i-s:...).
+    var foldCase = flags.foldCase;
+    var multiLine = flags.multiLine;
+    var dotAll = flags.dotAll;
+    var ungreedy = flags.ungreedy;
+    var negated = false;
+    var sawFlag = false;
+    while (true) {
+      if (isDone()) {
+        throw fail(pos, "missing ')'");
+      }
+      let flag = read();
+      when (flag) {
+        char"i" -> foldCase = !negated;
+        char"m" -> multiLine = !negated;
+        char"s" -> dotAll = !negated;
+        char"U" -> ungreedy = !negated;
+        char"-" -> do {
+          if (negated) {
+            throw fail(start, "only one '-' in flags");
+          }
+          negated = true;
+          sawFlag = false;
+          continue;
+        }
+        char":", char")" -> do {
+          if (negated && !sawFlag) {
+            throw fail(start, "missing flag after '-'");
+          }
+          let newFlags = new Re2Flags(foldCase, multiLine, dotAll, ungreedy);
+          if (flag == char")") {
+            flags = newFlags;
+            return null;
+          }
+          return try readGroupBody(newFlags);
+        }
+        else -> do {
+          if (isAsciiLetter(flag)) {
+            throw fail(start, "unknown flag '${charText(flag)}'; RE2's are i, m, s, and U");
+          }
+          throw fail(start, "invalid group syntax after '(?'");
+        }
+      }
+      sawFlag = true;
+    }
+  }
+
+  // A group's branches and its ")", under the given flags, which end with it.
+  private readGroupBody(groupFlags: Re2Flags): RegexNode throws RegexSyntaxError {
+    let outerFlags = flags;
+    flags = groupFlags;
+    depth += 1;
+    let group = try readBranches();
+    depth -= 1;
+    if (!matchChar(char")")) {
+      throw fail(pos, "missing ')'");
+    }
+    flags = outerFlags;
+    group
+  }
+
+  // After a backslash outside a class.
+  private readEscape(start: StringIndex): RegexNode throws RegexSyntaxError {
+    if (isDone()) {
+      throw fail(start, "trailing '\\'");
+    }
+    let c = peek();
+    when (c) {
+      char"A" -> do {
+        read();
+        Begin
+      }
+      char"z" -> do {
+        read();
+        End
+      }
+      char"b" -> do {
+        read();
+        WordBoundary
+      }
+      char"B" -> throw fail(start, "\\B is not supported");
+      char"C" -> throw fail(start, "\\C is not supported");
+      char"E" -> throw fail(start, "\\E without \\Q");
+      char"p", char"P" -> throw readUnicodeClass(start);
+      char"d", char"D", char"s", char"S", char"w", char"W" -> do {
+        read();
+        setNode(try classItem([], perlRanges(c), isUpper(c), start))
+      }
+      else -> try literal(start, try readCharEscape(start, false));
+    }
+  }
+
+  // After the backslash: an escape for one code point.
+  private readCharEscape(start: StringIndex, inClass: Boolean): Char throws RegexSyntaxError {
+    let c = read();
+    when (c) {
+      char"a" -> 0x7;
+      char"f" -> 0xC;
+      char"t" -> 0x9;
+      char"n" -> 0xA;
+      char"r" -> 0xD;
+      char"v" -> 0xB;
+      char"0", char"1", char"2", char"3", char"4", char"5", char"6", char"7" -> try readOctal(start, c);
+      char"x" -> try readHex(start);
+      else -> do {
+        // Punctuation, and other ASCII that isn't a letter or digit, is
+        // itself.
+        if (c >= 0x80 || isAsciiLetter(c) || isAsciiDigit(c)) {
+          let where = if (inClass) { " in a character class" } else { "" };
+          throw fail(start, "\\${charText(c)} is not an RE2 escape${where}");
+        }
+        c
+      }
+    }
+  }
+
+  // Up to three octal digits, the first already read, but a lone \1 to \7
+  // would be a backreference.
+  private readOctal(start: StringIndex, first: Char): Int throws RegexSyntaxError {
+    if (first != char"0" && (isDone() || !isOctalDigit(peek()))) {
+      throw fail(start, "backreferences are not supported");
+    }
+    var value = first - char"0";
+    for (var i = 0; i < 2 && !isDone() && isOctalDigit(peek()); i += 1) {
+      value = value * 8 + read() - char"0";
+    }
+    value
+  }
+
+  // After \x: two hex digits, or any number in braces.
+  private readHex(start: StringIndex): Int throws RegexSyntaxError {
+    var value = 0;
+    if (matchChar(char"{")) {
+      var digits = 0;
+      while (!isDone() && isHexDigit(peek())) {
+        // Stop growing past the largest code point, so it can't overflow.
+        value = (value * 16 + hexValue(read())).min(maxCodePoint + 1);
+        digits += 1;
+      }
+      if (digits == 0 || !matchChar(char"}")) {
+        throw fail(start, "\\x needs two hex digits or {...}");
+      }
+    } else {
+      for (var i = 0; i < 2; i += 1) {
+        if (isDone() || !isHexDigit(peek())) {
+          throw fail(start, "\\x needs two hex digits or {...}");
+        }
+        value = value * 16 + hexValue(read());
+      }
+    }
+    if (!isCodePoint(value)) {
+      throw fail(start, "invalid code point ${value.toString(16)}");
+    }
+    value
+  }
+
+  // \p and \P, after the backslash, as the error to throw: std/regex has no
+  // Unicode classes yet.
+  private readUnicodeClass(start: StringIndex): RegexSyntaxError {
+    let letter = read();
+    if (isDone()) {
+      return fail(start, "\\${charText(letter)} needs a class name");
+    }
+    if (matchChar(char"{")) {
+      while (!isDone() && peek() != char"}") {
+        read();
+      }
+      if (!matchChar(char"}")) {
+        return fail(start, "missing '}' in \\p{...}");
+      }
+    } else {
+      read();
+    }
+    fail(start, "${chars.slice(start, pos)} is not supported yet")
+  }
+
+  // After "[": a class, as a set of code points.
+  private readClass(): RegexNode throws RegexSyntaxError {
+    let negated = matchChar(char"^");
+    var ranges: List<Int> = [];
+    var first = true;
+    while (true) {
+      if (isDone()) {
+        throw fail(pos, "missing ']'");
+      }
+      let itemStart = pos;
+      // A "]" first is literal.
+      if (!first && matchChar(char"]")) {
+        break;
+      }
+      first = false;
+      if (peek() == char"[" && secondIs(char":")) {
+        let posix = try readPosixClass(ranges);
+        if (posix != null) {
+          ranges = posix;
+          continue;
+        }
+      }
+      if (peek() == char"\\" && atClassEscape()) {
+        read();
+        let letter = peek();
+        if (letter == char"p" || letter == char"P") {
+          throw readUnicodeClass(itemStart);
+        }
+        read();
+        ranges = try classItem(ranges, perlRanges(letter), isUpper(letter), itemStart);
+        continue;
+      }
+      let lo = try readClassChar();
+      var hi = lo;
+      // A dash before "]" is literal.
+      if (!isDone() && peek() == char"-" && !secondIs(char"]")) {
+        read();
+        if (!isDone() && peek() == char"\\" && atClassEscape()) {
+          throw fail(itemStart, "a class like ${chars.slice(pos, chars.next(chars.next(pos)))} can't end a range");
+        }
+        hi = try readClassChar();
+        if (lo > hi) {
+          throw fail(itemStart, "character class range ${charText(lo)}-${charText(hi)} is out of order");
+        }
+      }
+      ranges = try classItem(ranges, [lo, hi], false, itemStart);
+    }
+    if (negated) {
+      ranges = complement(ranges);
+    }
+    setNode(ranges)
+  }
+
+  // Whether a backslash at pos starts a class escape, like \d or \pL.
+  private atClassEscape(): Boolean {
+    let after = chars.next(pos);
+    if (!chars.hasIndex(after)) {
+      return false;
+    }
+    when (chars[after]) {
+      char"d", char"D", char"s", char"S", char"w", char"W", char"p", char"P" -> true;
+      else -> false;
+    }
+  }
+
+  // A code point in a class, or one end of a range.
+  private readClassChar(): Char throws RegexSyntaxError {
+    if (isDone()) {
+      throw fail(pos, "missing ']'");
+    }
+    let start = pos;
+    let c = read();
+    if (c != char"\\") {
+      if (!isCodePoint(c)) {
+        throw fail(start, "invalid code point ${c.toString(16)}");
+      }
+      return c;
+    }
+    if (isDone()) {
+      throw fail(pos, "missing ']'");
+    }
+    try readCharEscape(start, true)
+  }
+
+  // At "[:", a POSIX class like [:alpha:] or [:^alpha:] added to ranges, or
+  // null if there's no ":]" to end it, so the "[" is literal.
+  private readPosixClass(ranges: List<Int>): List<Int>? throws RegexSyntaxError {
+    let start = pos;
+    let nameStart = chars.next(chars.next(pos));
+    var i = nameStart;
+    while (chars.hasIndex(i)) {
+      if (chars[i] == char":") {
+        let after = chars.next(i);
+        if (chars.hasIndex(after) && chars[after] == char"]") {
+          break;
+        }
+      }
+      i = chars.next(i);
+    }
+    if (!chars.hasIndex(i)) {
+      return null;
+    }
+    let name = chars.slice(nameStart, i);
+    pos = chars.next(chars.next(i));
+    let negated = name.hasAtLeast(String.begin, name.end, 1) && name[String.begin] == char"^";
+    let members = posixRanges(if (negated) { name.slice(name.next(String.begin), name.end) } else { name });
+    if (members == null) {
+      throw fail(start, "unknown POSIX class [:${name}:]");
+    }
+    try classItem(ranges, members, negated, start)
+  }
+}
+
+/**
+ * Parses an RE2 pattern into a node that matches it anywhere in a text, as
+ * CEL's matches() does. Groups don't capture. Throws for patterns that aren't
+ * RE2, and for what std/regex can't express the same way on every backend:
+ * `^` and `$` under `(?m)`, `\B`, Unicode classes like `\pL`, and `(?i)` on
+ * code points past ASCII.
+ */
+export let parseRe2(src: String): RegexNode throws RegexSyntaxError {
+  try new Re2Parser(src).readAll()
+}
+
+/** Parses and compiles an RE2 pattern, which matches anywhere in a text. */
+export let compileRe2(src: String): Regex throws RegexSyntaxError {
+  try parseRe2(src).compiled()
+}

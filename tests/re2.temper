@@ -1,0 +1,400 @@
+// Tests for the RE2 dialect, as CEL's matches() uses it.
+
+// CEL's matches(): the pattern anywhere in the text.
+let re2Found(pattern: String, text: String): Boolean {
+  let regex = compileRe2(pattern) orelse panic();
+  regex.found(text)
+}
+
+// The whole text, for tests of what a pattern matches exactly.
+let re2Whole(pattern: String, text: String): Boolean {
+  entire(parseRe2(pattern) orelse panic()).compiled().found(text)
+}
+
+// The text of the first match.
+let re2First(pattern: String, text: String): String {
+  // A local first: Java can't read a member of (x ?? panic()) yet (t1926).
+  let match = (compileRe2(pattern) orelse panic()).find(text) ?? panic();
+  match.full.value
+}
+
+// The error's message for an invalid pattern, or "ok".
+let re2Problem(pattern: String): String {
+  do {
+    parseRe2(pattern);
+    "ok"
+  } catch (e) {
+    e.message
+  }
+}
+
+let isRe2(pattern: String): Boolean {
+  do {
+    parseRe2(pattern);
+    true
+  } orelse false
+}
+
+let mustParseRe2(src: String): RegexNode {
+  parseRe2(src) orelse panic()
+}
+
+test("RE2 CEL conformance matches cases") {
+  // cel-spec's conformance tests, string.textproto's matches section, and
+  // block_ext's one use of matches.
+  assert(re2Found("ubb", "hubba"));
+  assert(!re2Found("foo|bar", ""));
+  assert(re2Found("", "cows"));
+  assert(re2Found("", ""));
+  assert(re2Found("bc", "abcd"));
+  assert(re2Found("gr(a|e)y", "grey"));
+  assert(re2Found("ba(na)*", "banana"));
+  assert(re2Found("a+\u{F1}+a+", "ma\u{F1}ana"));
+  assert(re2Found("(a|\u{1F600}){2}", "\u{1F431}\u{1F600}\u{1F600}"));
+  assert(re2Found("hello", "hello world"));
+}
+
+test("RE2 trees") {
+  assert((mustParseRe2("abc") as CodePoints).value == "abc");
+  assert((mustParseRe2("a[b]c") as CodePoints).value == "abc");
+  // Groups don't capture, named or not: matches() needs no captures.
+  assert((mustParseRe2("(ab)c") as CodePoints).value == "abc");
+  assert((mustParseRe2("(?P<x>ab)c") as CodePoints).value == "abc");
+  assert((mustParseRe2("(?<x>a)(?:b)c") as CodePoints).value == "abc");
+  assert((mustParseRe2("(a|b)|c") as Or).items.length == 3);
+  // Anchors are std's Begin and End: $ is the end of the text only.
+  let anchored = mustParseRe2(raw"^a$") as Sequence;
+  assert(anchored.items.length == 3);
+  assert(anchored.items[0] == Begin && anchored.items[2] == End);
+  let texts = mustParseRe2(raw"\Aa\z") as Sequence;
+  assert(texts.items[0] == Begin && texts.items[2] == End);
+  assert((mustParseRe2(raw"\ba") as Sequence).items[0] == WordBoundary);
+  // The dot is any code point but \n, or any at all with (?s).
+  let dot = mustParseRe2(".") as CodeSet;
+  assert(dot.negated && (dot.items[0] as CodePoints).value == "\n");
+  let any = mustParseRe2("(?s).") as CodeSet;
+  assert(!any.negated && any.items.length == 2);
+  let low = any.items[0] as CodeRange;
+  assert(low.min == 0 && low.max == 0xD7FF);
+  // Perl classes are explicit ASCII sets, not std's Digit, Space, or Word.
+  let digit = (mustParseRe2(raw"\d") as CodeSet).items[0] as CodeRange;
+  assert(digit.min == char"0" && digit.max == char"9");
+  let notSpace = mustParseRe2(raw"\S") as CodeSet;
+  assert(notSpace.negated && (notSpace.items[0] as CodePoints).value == "\t\n\u{C}\r ");
+  // Greedy or not, and (?U) swaps them.
+  let lazy = mustParseRe2("a+?") as Repeat;
+  assert(lazy.min == 1 && lazy.max == null && lazy.reluctant);
+  assert(!(mustParseRe2("(?U)a+?") as Repeat).reluctant);
+  assert((mustParseRe2("(?U)a{2,3}") as Repeat).reluctant);
+  // (?i) expands into classes.
+  let folded = mustParseRe2("(?i)a1") as Sequence;
+  assert((((folded.items[0] as CodeSet).items[0]) as CodePoints).value == "Aa");
+  assert((folded.items[1] as CodePoints).value == "1");
+}
+
+test("RE2 trees that some backends match wrongly") {
+  // Python, Java, and C# matched $ before a final "\n" before std/regex's
+  // consistency fixes; RE2's $ doesn't.
+  let end = mustParseRe2("a$") as Sequence;
+  assert((end.items[0] as CodePoints).value == "a" && end.items[1] == End);
+  // Lua's bundled engine doesn't find an empty match after the start.
+  assert((mustParseRe2("") as Sequence).items.isEmpty);
+}
+
+test("RE2 anchors") {
+  assert(re2Found("^abc", "abcd"));
+  assert(!re2Found("^abc", "xabc"));
+  assert(re2Found("abc$", "xabc"));
+  assert(!re2Found("abc$", "abcx"));
+  assert(re2Found(raw"\Aab", "abc"));
+  assert(!re2Found(raw"\Abc", "abc"));
+  assert(re2Found(raw"bc\z", "abc"));
+  assert(!re2Found(raw"ab\z", "abc"));
+  assert(re2Found("^$", ""));
+  assert(!re2Found("^$", "a"));
+  assert(re2Found(raw"\bcat\b", "a cat sat"));
+  assert(!re2Found(raw"\bcat\b", "concat"));
+  assert(!re2Found(raw"\bcat\b", "cats"));
+  // (?m) is fine where there's no ^ or $ under it.
+  assert(re2Found("(?m)abc", "xabc"));
+  assert(re2Found("(?m:a)$", "ba"));
+}
+
+test("RE2 dot") {
+  assert(re2Whole("a.c", "abc"));
+  assert(!re2Whole("a.c", "a\nc"));
+  // Unlike most hosts' dot, RE2's matches other line ends.
+  assert(re2Whole("a.c", "a\rc"));
+  assert(re2Whole("a.c", "a\u{2028}c"));
+  assert(re2Whole("a.c", "a\u{85}c"));
+  assert(re2Whole("a.c", "a\u{1F600}c"));
+  assert(re2Whole("(?s)a.c", "a\nc"));
+  assert(re2Whole("(?s:.)", "\n"));
+  assert(re2Whole("(?s:.)", "\u{1F600}"));
+  assert(!re2Whole("(?s:.).", "\n\n"));
+  assert(!re2Whole("(?s)(?-s:.)", "\n"));
+}
+
+test("RE2 case-insensitive flags") {
+  assert(re2Found("(?i)hello", "HeLLo"));
+  assert(!re2Found("hello", "HeLLo"));
+  // Simple case folding puts the Kelvin sign with k and the long s with s.
+  assert(re2Found("(?i)k", "\u{212A}"));
+  assert(re2Found("(?i)S", "\u{17F}"));
+  assert(!re2Found("k", "\u{212A}"));
+  assert(re2Found("(?i)[a-z]+", "\u{212A}\u{17F}"));
+  assert(re2Found(raw"(?i)\w", "\u{212A}"));
+  assert(!re2Found(raw"\w", "\u{212A}"));
+  assert(!re2Found(raw"(?i)\W", "\u{212A}"));
+  assert(re2Found(raw"\W", "\u{212A}"));
+  assert(!re2Found("(?i)[^k]", "\u{212A}"));
+  assert(!re2Found("(?i)[^a-c]", "B"));
+  assert(re2Found("(?i)[^a-c]", "d"));
+  assert(re2Found("(?i)[[:upper:]]", "q"));
+  // Flags last to the end of their group, across branches.
+  assert(re2Found("(?i:a)b", "Ab"));
+  assert(!re2Found("(?i:a)b", "AB"));
+  assert(re2Found("a(?i)b", "aB"));
+  assert(!re2Found("a(?i)b", "AB"));
+  assert(re2Found("x(?i)a|b", "B"));
+  assert(!re2Found("(x(?i)a)|b", "B"));
+  assert(re2Found("(?i)(?-i:a)", "a"));
+  assert(!re2Found("(?i)(?-i:a)", "A"));
+  assert(re2Found("(?i-s:.)", "x"));
+  assert(re2Found("(?is)a.", "A\n"));
+  // Non-letters stay as they are.
+  assert(re2Found("(?i)1-2", "1-2"));
+}
+
+test("RE2 ungreedy flag") {
+  assert(re2First("a+", "aaa") == "aaa");
+  assert(re2First("a+?", "aaa") == "a");
+  assert(re2First("(?U)a+", "aaa") == "a");
+  assert(re2First("(?U)a+?", "aaa") == "aaa");
+  assert(re2First("(?U:a+)a+", "aaaa") == "aaaa");
+  assert(re2First("a{2,3}?", "aaaa") == "aa");
+}
+
+test("RE2 groups") {
+  assert(re2Whole("(?:ab)+", "abab"));
+  assert(!re2Whole("(?:ab)+", "aba"));
+  assert(re2Found(raw"(?P<year>\d{4})-(?<month>\d\d)", "on 2024-12"));
+  assert(re2Whole("(?P<a_1>x)(?<B2>y)", "xy"));
+  assert(re2Whole("(|a)b", "ab"));
+  assert(re2Whole("a()b", "ab"));
+  assert(re2Whole("(?)a", "a"));
+  assert(re2Whole("(?i)", ""));
+}
+
+test("RE2 Perl classes") {
+  assert(re2Found(raw"\d+", "a12"));
+  assert(!re2Found(raw"\d", "\u{663}"));
+  assert(re2Whole(raw"\s+", "\t\n\u{C}\r "));
+  // RE2's \s has no \v, and is ASCII.
+  assert(!re2Found(raw"\s", "\u{B}"));
+  assert(!re2Found(raw"\s", "\u{A0}"));
+  assert(re2Whole(raw"\w+", "az_AZ09"));
+  assert(!re2Found(raw"\w", "\u{E9}"));
+  assert(re2Whole(raw"\D", "\n"));
+  assert(!re2Whole(raw"\D", "5"));
+  assert(re2Whole(raw"\S", "\u{1F600}"));
+  assert(re2Whole(raw"\W", "\u{E9}"));
+  assert(re2Whole(raw"[\d\s]+", "1 2"));
+  assert(!re2Whole(raw"[^\d]", "5"));
+  assert(re2Whole(raw"[^\d]", "x"));
+  // Not a non-space or \n: any space but \n.
+  assert(re2Whole(raw"[^\S\n]", " "));
+  assert(!re2Whole(raw"[^\S\n]", "\n"));
+  assert(re2Whole(raw"[\D5]+", "a5"));
+}
+
+test("RE2 POSIX classes") {
+  assert(re2Whole("[[:alpha:]]+", "abcXYZ"));
+  assert(!re2Whole("[[:alpha:]]", "1"));
+  assert(re2Whole("[[:digit:]]+", "123"));
+  assert(re2Whole("[[:^alpha:]]", "1"));
+  assert(!re2Whole("[[:^alpha:]]", "a"));
+  assert(re2Whole("[[:upper:][:digit:]]+", "A1"));
+  assert(!re2Whole("[[:upper:][:digit:]]", "a"));
+  assert(re2Whole("[[:word:]]+", "a_1"));
+  assert(re2Whole("[[:space:]]", "\u{B}"));
+  assert(re2Whole("[[:xdigit:]]+", "09afAF"));
+  assert(!re2Whole("[[:xdigit:]]", "g"));
+  assert(re2Whole("[[:punct:]]+", "!/:@[`{~"));
+  assert(re2Whole("[[:alnum:][:blank:]]+", "a 1\t"));
+  assert(re2Whole("[[:cntrl:]]", "\u{7F}"));
+  assert(re2Whole("[[:graph:]]", "!"));
+  assert(!re2Whole("[[:graph:]]", " "));
+  assert(re2Whole("[[:print:]]", " "));
+  assert(re2Whole("[[:ascii:]]", "\u{7F}"));
+  assert(!re2Whole("[[:ascii:]]", "\u{80}"));
+  assert(re2Whole("[[:lower:]]", "z"));
+  // Outside of a class, or unclosed, it's an ordinary class.
+  assert(re2Whole("[:alpha:]", "p"));
+  assert(re2Whole("[[:alpha]", ":"));
+}
+
+test("RE2 escapes") {
+  assert(re2Whole(raw"\x41\x{1F600}\101", "A\u{1F600}A"));
+  assert(re2Whole(raw"\0\012\07", "\u{0}\n\u{7}"));
+  assert(re2Whole(raw"\a\f\t\n\r\v", "\u{7}\u{C}\t\n\r\u{B}"));
+  assert(re2Whole(raw"\.\_\-\ \#\~", "._- #~"));
+  assert(!re2Whole(raw"a\.c", "abc"));
+  assert(re2Whole(raw"\Q.*+\E", ".*+"));
+  assert(re2Whole(raw"\Qa.b", "a.b"));
+  // A repeat after \Q...\E repeats its last code point.
+  assert(re2Whole(raw"\Qab\E*", "a"));
+  assert(re2Whole(raw"\Qab\E*", "abbb"));
+  assert(!re2Whole(raw"\Qab\E*", "abab"));
+  assert(re2Whole(raw"[\x41-\x{43}]+", "ABC"));
+  assert(re2Whole(raw"[\]\\]+", "]\\"));
+}
+
+test("RE2 repeats") {
+  assert(re2Whole("a{2}", "aa"));
+  assert(!re2Whole("a{2}", "aaa"));
+  assert(re2Whole("a{2,}", "aaaa"));
+  assert(re2Whole("a{2,3}", "aaa"));
+  assert(!re2Whole("a{2,3}", "a"));
+  // Braces that aren't a repeat are literal.
+  assert(re2Whole("a{,3}", "a{,3}"));
+  assert(re2Whole("a{", "a{"));
+  assert(re2Whole("{", "{"));
+  assert(re2Whole("a{x}", "a{x}"));
+  assert(re2Whole("x{1,2", "x{1,2"));
+  assert(re2Whole("a}", "a}"));
+  assert(re2Whole("]", "]"));
+  assert(re2Whole("(?:ab){2}?", "abab"));
+  assert(isRe2("a{1000}"));
+  assert(isRe2("(a{10}){100}"));
+}
+
+test("RE2 classes") {
+  assert(re2Whole("[]a]", "]"));
+  assert(!re2Whole("[^]a]", "]"));
+  assert(re2Whole("[^]a]", "b"));
+  assert(re2Whole("[a-]", "-"));
+  assert(re2Whole("[-a]", "-"));
+  // A dash between ranges is literal too.
+  assert(re2Whole("[a-c-e]+", "b-e"));
+  assert(!re2Whole("[a-c-e]", "d"));
+  assert(re2Whole("[[]", "["));
+  assert(re2Whole("[^a]", "\n"));
+  assert(re2Whole("[^a]", "\u{1F600}"));
+  assert(re2Whole("[\u{1F600}-\u{1F64F}]", "\u{1F610}"));
+  assert(re2Whole(raw"[\x{0}-\x{10FFFF}]", "\u{1F600}"));
+  assert(re2Whole(raw"[\x{0}-\x{10FFFF}]", "\n"));
+  assert(!re2Found(raw"[^\x{0}-\x{10FFFF}]", "a"));
+  assert(re2Whole("[.*+?()|^$]+", ".*+?()|^$"));
+}
+
+test("RE2 valid syntax") {
+  for (let pattern of [
+    "", "a", "|", "a||b", "()", "(())", "((a)|b)*", "[a]", "[^a]", "a*?",
+    "a+?", "a??", "a{2}?", "(?i)a", "(?i:a)", "(?-i)a", "(?i-sm)a",
+    "(?imsU)a", "(?P<n>a)", "(?<n>a)", "(?P<n>a)(?P<m>b)", "^*",
+    raw"\x{10FFFF}", raw"[\d-z]", raw"\12", "(?m)",
+  ]) {
+    assert(isRe2(pattern)) { pattern };
+  }
+}
+
+test("RE2 errors") {
+  // Repeats.
+  assert(re2Problem("*a") == "at position 0: nothing to repeat before '*'");
+  assert(re2Problem("(*)") == "at position 1: nothing to repeat before '*'");
+  assert(re2Problem("a|+") == "at position 2: nothing to repeat before '+'");
+  assert(re2Problem("{2}") == "at position 0: nothing to repeat before '{2}'");
+  assert(re2Problem("a**") == "at position 2: a repeat can't follow another repeat; put the first in (?:...)");
+  assert(re2Problem("a*??") == "at position 3: a repeat can't follow another repeat; put the first in (?:...)");
+  assert(re2Problem("a{2}{3}") == "at position 4: a repeat can't follow another repeat; put the first in (?:...)");
+  assert(re2Problem("a*+") == "at position 2: a repeat can't follow another repeat; put the first in (?:...)");
+  assert(re2Problem("a{2,1}") == "at position 1: quantifier {2,1} has min greater than max");
+  assert(re2Problem("a{1001}") == "at position 1: repeat counts above 1000 are not supported");
+  assert(re2Problem("a{0,99999999999999999999}") == "at position 1: repeat counts above 1000 are not supported");
+  assert(re2Problem("(a{100}){11}") == "at position 0: patterns that expand to more than 1000 code points and classes are not supported");
+  // Groups.
+  assert(re2Problem("a)") == "at position 1: unmatched ')'");
+  assert(re2Problem("(a") == "at position 2: missing ')'");
+  assert(re2Problem("(?") == "at position 2: missing ')'");
+  assert(re2Problem("(?i") == "at position 3: missing ')'");
+  assert(re2Problem("a(?=b)") == "at position 1: lookaround is not supported");
+  assert(re2Problem("(?!b)") == "at position 0: lookaround is not supported");
+  assert(re2Problem("(?<=b)") == "at position 0: lookaround is not supported");
+  assert(re2Problem("(?<!b)") == "at position 0: lookaround is not supported");
+  assert(re2Problem("(?P<n>a)(?P=n)") == "at position 8: backreferences are not supported");
+  assert(re2Problem("(?x)a") == "at position 0: unknown flag 'x'; RE2's are i, m, s, and U");
+  assert(re2Problem("(?#c)") == "at position 0: invalid group syntax after '(?'");
+  assert(re2Problem("(?>a)") == "at position 0: invalid group syntax after '(?'");
+  assert(re2Problem("(?-)") == "at position 0: missing flag after '-'");
+  assert(re2Problem("(?i-:a)") == "at position 0: missing flag after '-'");
+  assert(re2Problem("(?i-m-s)") == "at position 0: only one '-' in flags");
+  assert(re2Problem("(?P<n>a)(?<n>b)") == "at position 8: duplicate group name n");
+  assert(re2Problem("(?P<>a)") == "at position 0: invalid group name");
+  assert(re2Problem("(?P<a-b>c)") == "at position 0: invalid group name");
+  assert(re2Problem("(?P<n") == "at position 0: invalid group name");
+  assert(re2Problem("(?P<\u{E9}>a)") == "at position 0: invalid group name");
+  assert(re2Problem("(?Px)") == "at position 0: invalid group syntax after '(?'");
+  // Multi-line anchors.
+  assert(re2Problem("(?m)^a") == "at position 4: '^' in multi-line mode (?m) is not supported; use \\A for the start of the text");
+  assert(re2Problem("(?m:a$)") == "at position 5: '$' in multi-line mode (?m) is not supported; use \\z for the end of the text");
+  // Case folding beyond ASCII.
+  assert(re2Problem("(?i)caf\u{E9}") == "at position 7: case-insensitive matching of non-ASCII \u{E9} is not supported yet");
+  assert(re2Problem("(?i)[\u{E0}-\u{FF}]") == "at position 5: case-insensitive matching of non-ASCII \u{E0} is not supported yet");
+  // Classes.
+  assert(re2Problem("[a") == "at position 2: missing ']'");
+  assert(re2Problem("[]") == "at position 2: missing ']'");
+  assert(re2Problem("[^]") == "at position 3: missing ']'");
+  assert(re2Problem("x[z-a]") == "at position 2: character class range z-a is out of order");
+  assert(re2Problem(raw"[a-\d]") == "at position 1: a class like \\d can't end a range");
+  assert(re2Problem("[[:foo:]]") == "at position 1: unknown POSIX class [:foo:]");
+  assert(re2Problem(raw"[\b]") == "at position 1: \\b is not an RE2 escape in a character class");
+  // Escapes.
+  assert(re2Problem("ab\\") == "at position 2: trailing '\\'");
+  assert(re2Problem(raw"a\q") == "at position 1: \\q is not an RE2 escape");
+  assert(re2Problem(raw"\e") == "at position 0: \\e is not an RE2 escape");
+  assert(re2Problem(raw"\cA") == "at position 0: \\c is not an RE2 escape");
+  assert(re2Problem(raw"\Z") == "at position 0: \\Z is not an RE2 escape");
+  assert(re2Problem("\\u0041") == "at position 0: \\u is not an RE2 escape");
+  assert(re2Problem(raw"\8") == "at position 0: \\8 is not an RE2 escape");
+  assert(re2Problem(raw"\7") == "at position 0: backreferences are not supported");
+  assert(re2Problem(raw"(a)\1") == "at position 3: backreferences are not supported");
+  assert(re2Problem(raw"\B") == "at position 0: \\B is not supported");
+  assert(re2Problem(raw"\C") == "at position 0: \\C is not supported");
+  assert(re2Problem(raw"a\E") == "at position 1: \\E without \\Q");
+  assert(re2Problem(raw"\xG1") == "at position 0: \\x needs two hex digits or {...}");
+  assert(re2Problem(raw"\x4") == "at position 0: \\x needs two hex digits or {...}");
+  assert(re2Problem(raw"\x{41") == "at position 0: \\x needs two hex digits or {...}");
+  assert(re2Problem(raw"\x{}") == "at position 0: \\x needs two hex digits or {...}");
+  assert(re2Problem(raw"\x{110000}") == "at position 0: invalid code point 110000");
+  assert(re2Problem(raw"\x{D800}") == "at position 0: invalid code point d800");
+  // Unicode classes, until std/regex has them.
+  assert(re2Problem(raw"\pL") == "at position 0: \\pL is not supported yet");
+  assert(re2Problem(raw"a\p{Greek}") == "at position 1: \\p{Greek} is not supported yet");
+  assert(re2Problem(raw"[\P{Lu}]") == "at position 1: \\P{Lu} is not supported yet");
+  assert(re2Problem(raw"\p{^Greek}") == "at position 0: \\p{^Greek} is not supported yet");
+  assert(re2Problem(raw"\p{L") == "at position 0: missing '}' in \\p{...}");
+  assert(re2Problem(raw"\p") == "at position 0: \\p needs a class name");
+}
+
+test("RE2 compiling throws as parsing does") {
+  let message = do {
+    compileRe2(raw"\pL");
+    "none"
+  } catch (e) {
+    e.message
+  };
+  assert(message == raw"at position 0: \pL is not supported yet");
+}
+
+test("RE2 nesting limit") {
+  let opens = new StringBuilder();
+  let closes = new StringBuilder();
+  for (var i = 0; i < 100; ++i) {
+    opens.append("(");
+    closes.append(")");
+  }
+  let deep = "${opens.toString()}a${closes.toString()}";
+  assert(re2Problem(deep) == "ok");
+  assert(re2Problem("(${deep})") == "at position 100: groups nested more than 100 deep are not supported");
+}

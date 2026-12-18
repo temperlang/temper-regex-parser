@@ -1,4 +1,4 @@
-// Helpers both dialects share.
+// Helpers the dialects share.
 
 // Char is an alias for Int since characters are represented as Unicode code points
 export let Char = Int;

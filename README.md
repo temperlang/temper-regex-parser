@@ -4,7 +4,7 @@ A regular expression parser for the Temper programming language that converts re
 
 ## Overview
 
-This library parses regex pattern syntax and builds structured `RegexNode` objects that can be compiled into executable `Regex` instances. It extends the standard regex syntax with additional features like named captures and pattern slots, and it can write nodes back out as pattern text. It also parses [I-Regexp](https://www.rfc-editor.org/rfc/rfc9485) (RFC 9485), the interoperable regex dialect that JSONPath's `match()` and `search()` use.
+This library parses regex pattern syntax and builds structured `RegexNode` objects that can be compiled into executable `Regex` instances. It extends the standard regex syntax with additional features like named captures and pattern slots, and it can write nodes back out as pattern text. It also parses [I-Regexp](https://www.rfc-editor.org/rfc/rfc9485) (RFC 9485), the interoperable regex dialect that JSONPath's `match()` and `search()` use, and [RE2](https://github.com/google/re2/wiki/Syntax)'s syntax, which CEL's `matches()` uses.
 
 ## Features
 
@@ -48,16 +48,38 @@ This library parses regex pattern syntax and builds structured `RegexNode` objec
 - `\p{...}` and `\P{...}` categories are checked, then rejected as not supported yet.
 - Patterns may expand to at most 1000 code points and classes (so counts are at most 1000), and groups may nest 100 deep, as RFC 9485's security considerations suggest.
 
+### RE2
+
+`parseRe2` takes RE2's syntax, for a node that matches anywhere in a text, as CEL's `matches()` does. Each construct means what it does in RE2, on every backend:
+- `.` matches any code point but `\n`, and `\n` too under `(?s)`.
+- `^` and `\A` match at the start of the text, and `$` and `\z` only at its very end, not before a final `\n`. `\b` is an ASCII word boundary.
+- Flags: `(?i)`, `(?s)`, `(?U)` (which swaps `x*` and `x*?`), and `(?m)` where no `^` or `$` follows, combined and cleared as in `(?i-s)`, alone to the end of the group or in `(?i:...)`. `(?i)` folds ASCII letters as RE2 does, so `k` also matches the Kelvin sign (U+212A) and `s` the long s (U+017F).
+- Groups `(...)`, `(?:...)`, `(?P<name>...)`, and `(?<name>...)`. Names must be ASCII letters, digits, or `_`, and unique. No group captures: `matches()` needs no captures.
+- Classes like `[a-z]` and `[^a-z]`, where `]` first and `-` first, last, or after a range are literal, with Perl classes `\d`, `\s` (`[\t\n\f\r ]`), and `\w` and their negations, all ASCII, and POSIX classes like `[[:alpha:]]` and `[[:^alpha:]]`.
+- Repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`, each optionally lazy with `?`. A brace that doesn't start one, as in `a{,3}`, is literal. A repeat can't directly follow another, as in `a**`.
+- Escapes `\a`, `\f`, `\t`, `\n`, `\r`, `\v`, octal like `\012`, `\x41`, `\x{1F600}`, `\` before ASCII punctuation, and `\Q...\E` for literal text.
+- Counts are at most 1000, patterns may expand to at most 1000 code points and classes (which also covers RE2's limit on nested repeats), and groups may nest 100 deep.
+
+These are rejected, with a message that says so, since `std/regex` can't express them the same way on every backend:
+- `^` and `$` under `(?m)`, which would match at lines; `\A` and `\z` still work there.
+- `\B`, not a word boundary.
+- Unicode classes like `\pL`, `\p{Greek}`, and `\P{Lu}`, until `std/regex` has them.
+- `(?i)` with code points past ASCII, such as `(?i)é`, which needs Unicode case folding.
+- `\C`, any byte.
+
+RE2 itself rejects backreferences (`\1`, `(?P=name)`), lookaround (`(?=...)`, `(?<!...)`, and the like), and other Perl syntax like `(?#...)`, `(?>...)`, `(?x)`, `\Z`, `\e`, and `\cX`, and so does this.
+
 ## Installation
 
 Add this library to your Temper project's dependencies.
 
 ## Usage
 
-The library has three modules, so a program that uses one dialect doesn't load the other:
+The library has four modules, so a program that uses one dialect doesn't load the others:
 - `temper-regex-parser`: this library's own dialect, `format`, and `escape`.
 - `temper-regex-parser/iregexp`: the I-Regexp dialect.
-- `temper-regex-parser/shared`: the errors both throw, `RegexError` and `RegexSyntaxError`, and small helpers the dialects share.
+- `temper-regex-parser/re2`: the RE2 dialect.
+- `temper-regex-parser/shared`: the errors all the dialects throw, `RegexError` and `RegexSyntaxError`, and small helpers the dialects share.
 
 ### Basic Parsing
 
@@ -111,6 +133,17 @@ let matched = entire(node).compiled().found("1974-05-27");  // true
 let offset = parseIRegexp("a{2,1}") catch (e) { e.offset };  // 1
 ```
 
+### RE2
+
+```temper
+let { compileRe2 } = import("temper-regex-parser/re2");
+
+// CEL's matches(): the pattern anywhere in the text.
+let found = (compileRe2(raw"(?i)^id:\d+$") orelse panic()).found("ID:42");  // true
+let message = do { compileRe2(raw"(?m)^a"); "ok" } catch (e) { e.message };
+// "at position 4: '^' in multi-line mode (?m) is not supported; use \A for the start of the text"
+```
+
 ### Formatting and Escaping
 
 ```temper
@@ -142,8 +175,14 @@ In `temper-regex-parser/iregexp`. Parse an I-Regexp into a node that matches it 
 #### `compileIRegexp(src: String): Regex throws RegexSyntaxError`
 In `temper-regex-parser/iregexp`. Parse and compile an I-Regexp, which matches anywhere in a text. Throws a `RegexSyntaxError` if it isn't one.
 
+#### `parseRe2(src: String): RegexNode throws RegexSyntaxError`
+In `temper-regex-parser/re2`. Parse an RE2 pattern into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't RE2 or uses what this dialect rejects.
+
+#### `compileRe2(src: String): Regex throws RegexSyntaxError`
+In `temper-regex-parser/re2`. Parse and compile an RE2 pattern, which matches anywhere in a text. Throws a `RegexSyntaxError` as `parseRe2` does.
+
 #### `RegexSyntaxError`
-Where and why a pattern doesn't parse, in either dialect: the `offset` of the problem, counting code points, and a `message` that gives both, as `at position 2: unexpected ')'; unmatched closing parenthesis`. It's under `RegexError`, the root of this library's errors. Both are in `temper-regex-parser/shared`.
+Where and why a pattern doesn't parse, in any dialect: the `offset` of the problem, counting code points, and a `message` that gives both, as `at position 2: unexpected ')'; unmatched closing parenthesis`. It's under `RegexError`, the root of this library's errors. Both are in `temper-regex-parser/shared`.
 
 #### `format(node: RegexNode): String?`
 Writes a node as pattern text that parses back to an equivalent node, such as `^\d+$`. Case-insensitive groups come out expanded, as in `[aA]`. Null for nodes that don't come from `std/regex`, such as a `Special` defined elsewhere, and for invalid code points.
@@ -193,6 +232,7 @@ Tests cover:
 - Unicode handling
 - Formatting and escaping
 - I-Regexp syntax, errors, and matching
+- RE2 syntax, flags, classes, errors, and matching, with cel-spec's conformance cases for `matches()`
 
 ## Known Limitations
 
@@ -200,7 +240,8 @@ Tests cover:
 - Only the `i` and `x` inline flags are supported, and only in the group form `(?i:...)`. `(?i)` on its own is not.
 - `(?<name>...)` and Python-style `(?P...)` groups are rejected in favor of `(?name=...)`.
 - Case-insensitive matching and the shorthands only cover ASCII.
-- I-Regexp's `\p{...}` and `\P{...}` are rejected until `std/regex` has Unicode categories.
+- I-Regexp's `\p{...}` and `\P{...}` are rejected until `std/regex` has Unicode categories, as are RE2's.
+- RE2's `$` and `\z` before a final `\n`, and its `\b` next to code points past ASCII, need `std/regex`'s consistency fixes: before them, `$` also matches before a final `\n` on Python, Java, and C#, and `\b` is Unicode on C# and Rust.
 - Matching follows each backend's `std/regex`, which still differs in places: a whole-text match through `entire` also matches before a final `\n` on Python, Java, and C#; on C#, `.` can match half of a code point past U+FFFF, and a range from `-` like `[\--/]` fails; and on Lua, patterns that can match empty often fail, and patterns of about 200 states don't compile.
 
 ## Development

@@ -17,4 +17,5 @@ test("id") {
 let { ... } = import("std/regex");
 let { ... } = import("..");
 let { ... } = import("../iregexp");
+let { ... } = import("../re2");
 let { ... } = import("../shared");

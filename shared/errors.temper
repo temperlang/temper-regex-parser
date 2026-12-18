@@ -1,9 +1,9 @@
-// The errors both dialects throw.
+// The errors the dialects throw.
 
 /** The root of this library's errors. */
 export sealed interface RegexError extends Error {}
 
-/** Where and why a pattern doesn't parse, in either dialect. */
+/** Where and why a pattern doesn't parse, in any dialect. */
 export class RegexSyntaxError(
   /** Code points before the problem. */
   public offset: Int,
