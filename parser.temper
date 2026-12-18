@@ -1,22 +1,6 @@
-// Char is an alias for Int since characters are represented as Unicode code points
-let Char = Int;
-
 let noSlots: Mapped<String, RegexNode> =
   // Ideally, this just says `new Map([])`.
   new Map(List.of<Pair<String, RegexNode>>());
-
-// A code point as text, for messages.
-let charText(c: Char): String {
-  String.fromCodePoint(c) orelse "?"
-}
-
-let isAsciiLetter(c: Char): Boolean {
-  (c >= char"a" && c <= char"z") || (c >= char"A" && c <= char"Z")
-}
-
-let isAsciiDigit(c: Char): Boolean {
-  c >= char"0" && c <= char"9"
-}
 
 let isAsciiPunctuation(c: Char): Boolean {
   (c >= 0x21 && c <= 0x2F)

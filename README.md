@@ -54,6 +54,11 @@ Add this library to your Temper project's dependencies.
 
 ## Usage
 
+The library has three modules, so a program that uses one dialect doesn't load the other:
+- `temper-regex-parser`: this library's own dialect, `format`, and `escape`.
+- `temper-regex-parser/iregexp`: the I-Regexp dialect.
+- `temper-regex-parser/shared`: the errors both throw, `RegexError` and `RegexSyntaxError`, and small helpers the dialects share.
+
 ### Basic Parsing
 
 ```temper
@@ -96,7 +101,7 @@ Capture names in slots count toward uniqueness, so a slot that holds a capture c
 ### I-Regexp
 
 ```temper
-let { parseIRegexp, compileIRegexp } = import("temper-regex-parser");
+let { parseIRegexp, compileIRegexp } = import("temper-regex-parser/iregexp");
 
 // JSONPath's search(): the pattern anywhere in the text.
 let found = (compileIRegexp("[BR]ob") orelse panic()).found("Bob Dylan");  // true
@@ -132,13 +137,13 @@ Parse a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` if i
 Parse and compile a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` if it doesn't parse.
 
 #### `parseIRegexp(src: String): RegexNode throws RegexSyntaxError`
-Parse an I-Regexp into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't one. Wrap it in `std/regex`'s `entire` to match a whole text.
+In `temper-regex-parser/iregexp`. Parse an I-Regexp into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't one. Wrap it in `std/regex`'s `entire` to match a whole text.
 
 #### `compileIRegexp(src: String): Regex throws RegexSyntaxError`
-Parse and compile an I-Regexp, which matches anywhere in a text. Throws a `RegexSyntaxError` if it isn't one.
+In `temper-regex-parser/iregexp`. Parse and compile an I-Regexp, which matches anywhere in a text. Throws a `RegexSyntaxError` if it isn't one.
 
 #### `RegexSyntaxError`
-Where and why a pattern doesn't parse, in either dialect: the `offset` of the problem, counting code points, and the `reason`, such as `unexpected ')'; unmatched closing parenthesis`. Its `message` gives both, as `at position 2: unexpected ')'; unmatched closing parenthesis`. It's under `RegexError`, the root of this library's errors.
+Where and why a pattern doesn't parse, in either dialect: the `offset` of the problem, counting code points, and the `reason`, such as `unexpected ')'; unmatched closing parenthesis`. Its `message` gives both, as `at position 2: unexpected ')'; unmatched closing parenthesis`. It's under `RegexError`, the root of this library's errors. Both are in `temper-regex-parser/shared`.
 
 #### `format(node: RegexNode): String?`
 Writes a node as pattern text that parses back to an equivalent node, such as `^\d+$`. Case-insensitive groups come out expanded, as in `[aA]`. Null for nodes that don't come from `std/regex`, such as a `Special` defined elsewhere, and for invalid code points.

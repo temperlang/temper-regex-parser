@@ -1,0 +1,17 @@
+// Helpers both dialects share.
+
+// Char is an alias for Int since characters are represented as Unicode code points
+export let Char = Int;
+
+// A code point as text, for messages.
+export let charText(c: Char): String {
+  String.fromCodePoint(c) orelse "?"
+}
+
+export let isAsciiLetter(c: Char): Boolean {
+  (c >= char"a" && c <= char"z") || (c >= char"A" && c <= char"Z")
+}
+
+export let isAsciiDigit(c: Char): Boolean {
+  c >= char"0" && c <= char"9"
+}

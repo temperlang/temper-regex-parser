@@ -1,0 +1,19 @@
+// The errors both dialects throw.
+
+/** The root of this library's errors. */
+export sealed interface RegexError extends Error {}
+
+/**
+ * Where and why a pattern doesn't parse, in either dialect. Its message
+ * gives both, as `at position 2: unmatched ')'`.
+ */
+export class RegexSyntaxError(
+  /** Code points before the problem. */
+  public offset: Int,
+  /** What's wrong, as `unmatched ')'`. */
+  public reason: String,
+) extends RegexError {
+  public get message(): String {
+    "at position ${offset}: ${reason}"
+  }
+}

@@ -16,3 +16,5 @@ test("id") {
 // Import validation - both modules are well known and directly relevant
 let { ... } = import("std/regex");
 let { ... } = import("..");
+let { ... } = import("../iregexp");
+let { ... } = import("../shared");

@@ -1,23 +1,8 @@
 // The I-Regexp dialect (RFC 9485), the interoperable subset of regexes that
 // JSONPath's match() and search() use.
 
-/** The root of this library's errors. */
-export sealed interface RegexError extends Error {}
-
-/**
- * Where and why a pattern doesn't parse, in either dialect. Its message
- * gives both, as `at position 2: unmatched ')'`.
- */
-export class RegexSyntaxError(
-  /** Code points before the problem. */
-  public offset: Int,
-  /** What's wrong, as `unmatched ')'`. */
-  public reason: String,
-) extends RegexError {
-  public get message(): String {
-    "at position ${offset}: ${reason}"
-  }
-}
+let { ... } = import("std/regex");
+let { ... } = import("../shared");
 
 // The largest count in {n}, {n,}, or {n,m}, and the most code points and
 // classes a pattern may hold once its repeats are expanded, as some backends
@@ -390,4 +375,19 @@ class IRegexpParser(public chars: String) {
       }
     }
   }
+}
+
+/**
+ * Parses an I-Regexp (RFC 9485) into a node that matches it anywhere in a
+ * text. For a match of the whole text, as JSONPath's match() wants, wrap it
+ * as `entire(node)`. Throws for patterns that aren't I-Regexps, and for
+ * Unicode categories like `\p{Lu}`, which aren't supported yet.
+ */
+export let parseIRegexp(src: String): RegexNode throws RegexSyntaxError {
+  try new IRegexpParser(src).readAll()
+}
+
+/** Parses and compiles an I-Regexp, which matches anywhere in a text. */
+export let compileIRegexp(src: String): Regex throws RegexSyntaxError {
+  try parseIRegexp(src).compiled()
 }

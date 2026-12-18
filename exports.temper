@@ -1,4 +1,5 @@
 let { ... } = import("std/regex");
+let { ... } = import("./shared");
 
 // Each of these throws a RegexSyntaxError, saying where and why, for a
 // pattern that doesn't parse.
@@ -48,19 +49,4 @@ export let escape(text: String): String {
     }
   }
   out.toString()
-}
-
-/**
- * Parses an I-Regexp (RFC 9485) into a node that matches it anywhere in a
- * text. For a match of the whole text, as JSONPath's match() wants, wrap it
- * as `entire(node)`. Throws for patterns that aren't I-Regexps, and for
- * Unicode categories like `\p{Lu}`, which aren't supported yet.
- */
-export let parseIRegexp(src: String): RegexNode throws RegexSyntaxError {
-  try new IRegexpParser(src).readAll()
-}
-
-/** Parses and compiles an I-Regexp, which matches anywhere in a text. */
-export let compileIRegexp(src: String): Regex throws RegexSyntaxError {
-  try parseIRegexp(src).compiled()
 }
