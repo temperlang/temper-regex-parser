@@ -60,7 +60,7 @@ class IRegexpParser(public chars: String) {
 
   // The error at index, for `throw fail(...)`.
   private fail(at: StringIndex, message: String): RegexSyntaxError {
-    new RegexSyntaxError(chars.countBetween(String.begin, at), message)
+    syntaxErrorAt(chars.countBetween(String.begin, at), message)
   }
 
   private isDone(): Boolean {

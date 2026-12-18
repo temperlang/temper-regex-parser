@@ -3,17 +3,15 @@
 /** The root of this library's errors. */
 export sealed interface RegexError extends Error {}
 
-/**
- * Where and why a pattern doesn't parse, in either dialect. Its message
- * gives both, as `at position 2: unmatched ')'`.
- */
+/** Where and why a pattern doesn't parse, in either dialect. */
 export class RegexSyntaxError(
   /** Code points before the problem. */
   public offset: Int,
-  /** What's wrong, as `unmatched ')'`. */
-  public reason: String,
-) extends RegexError {
-  public get message(): String {
-    "at position ${offset}: ${reason}"
-  }
+  /** Both, as `at position 2: unmatched ')'`. */
+  public message: String,
+) extends RegexError {}
+
+/** The error at offset, for the dialects' parsers. */
+export let syntaxErrorAt(offset: Int, problem: String): RegexSyntaxError {
+  new RegexSyntaxError(offset, "at position ${offset}: ${problem}")
 }

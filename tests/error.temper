@@ -162,6 +162,5 @@ test("syntax errors") {
   };
   assert(error is RegexError);
   assert(error?.offset == 2);
-  assert(error?.reason == "unexpected ')'; unmatched closing parenthesis");
   assert(error?.message == "at position 2: unexpected ')'; unmatched closing parenthesis");
 }

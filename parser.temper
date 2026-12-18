@@ -186,7 +186,7 @@ class Parser(
 
   // The error at the current position, for `throw error(...)`.
   public error(message: String): RegexSyntaxError {
-    new RegexSyntaxError(chars.countBetween(String.begin, pos), message)
+    syntaxErrorAt(chars.countBetween(String.begin, pos), message)
   }
 
   public isDone(): Boolean {
