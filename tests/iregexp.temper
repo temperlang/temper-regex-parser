@@ -1,0 +1,305 @@
+// Tests for the I-Regexp (RFC 9485) dialect.
+
+// JSONPath's match(): the pattern matches all of the text.
+let matchesAll(pattern: String, text: String): Boolean throws Bubble {
+  entire(parseIRegexp(pattern)).compiled().found(text)
+}
+
+// JSONPath's search(): the pattern matches some of the text.
+let matchesSome(pattern: String, text: String): Boolean throws Bubble {
+  compileIRegexp(pattern).found(text)
+}
+
+// The error for an invalid pattern as "offset: message", or "ok".
+let iRegexpProblem(pattern: String): String {
+  let error = parseIRegexpError(pattern);
+  if (error == null) {
+    "ok"
+  } else {
+    "${error.offset}: ${error.message}"
+  }
+}
+
+let repeated(text: String, count: Int): String {
+  let out = new StringBuilder();
+  for (var i = 0; i < count; ++i) {
+    out.append(text);
+  }
+  out.toString()
+}
+
+let isIRegexp(pattern: String): Boolean {
+  parseIRegexpError(pattern) == null && hasResult { parseIRegexp(pattern); }
+}
+
+test("I-Regexp examples") {
+  // From RFC 9535, which uses I-Regexp for match() and search().
+  assert(matchesAll("1974-05-..", "1974-05-27"));
+  assert(!matchesAll("1974-05-..", "1974-05-27x"));
+  assert(matchesSome("[BR]ob", "Bob Dylan"));
+  assert(matchesSome("[BR]ob", "Robert"));
+  assert(!matchesSome("[BR]ob", "rob"));
+}
+
+test("I-Regexp trees") {
+  assert((parseIRegexp("abc") as CodePoints).value == "abc");
+  assert((parseIRegexp("a[b]c") as CodePoints).value == "abc");
+  let seq = parseIRegexp("a.b") as Sequence;
+  assert(seq.items.length == 3);
+  let dot = seq.items[1] as CodeSet;
+  assert(dot.negated);
+  assert((dot.items[0] as CodePoints).value == "\n\r");
+  // Groups don't capture, and don't nest the same kind.
+  assert((parseIRegexp("(ab)c") as CodePoints).value == "abc");
+  assert((parseIRegexp("(a|b)|c") as Or).items.length == 3);
+  let repeat = parseIRegexp("(ab){2,3}") as Repeat;
+  assert(repeat.min == 2 && repeat.max == 3 && !repeat.reluctant);
+  assert((repeat.item as CodePoints).value == "ab");
+}
+
+// Some backends' engines match a few of these wrongly today, so these check the
+// trees: on C#, a dot can match half of a code point past U+FFFF, and a range
+// from '-' fails; on Lua, anchored patterns that can match empty or need to
+// backtrack fail, repeats of what can match empty overflow the stack, and
+// patterns of about 200 states don't compile, and an empty pattern isn't found
+// in "a"; and on Python, Java, and C#,
+// entire() also matches before a final "\n".
+test("I-Regexp trees that some backends match wrongly") {
+  let dots = parseIRegexp("..") as Sequence;
+  assert(dots.items.length == 2 && dots.items[0] is CodeSet && dots.items[1] is CodeSet);
+  let range = (parseIRegexp(raw"[\--/]") as CodeSet).items[0] as CodeRange;
+  assert(range.min == char"-" && range.max == char"/");
+  assert(((parseIRegexp(".*bc$") as Sequence).items[1] as CodePoints).value == "bc$");
+  assert((parseIRegexp("") as Sequence).items.isEmpty);
+  assert(((parseIRegexp("a|") as Or).items[1] as Sequence).items.isEmpty);
+  assert((parseIRegexp("()") as Sequence).items.isEmpty);
+  assert(((parseIRegexp("()*") as Repeat).item as Sequence).items.isEmpty);
+  let star = parseIRegexp("a*") as Repeat;
+  assert(star.min == 0 && star.max == null);
+  let optional = (parseIRegexp("ab?c") as Sequence).items[1] as Repeat;
+  assert(optional.min == 0 && optional.max == 1);
+  let none = (parseIRegexp("a{0,0}b") as Sequence).items[0] as Repeat;
+  assert(none.min == 0 && none.max == 0);
+  let big = parseIRegexp("(.{100}){10}") as Repeat;
+  assert(big.min == 10 && (big.item as Repeat).max == 100);
+  assert(parseIRegexp("a{1000}") is Repeat);
+  assert(parseIRegexp("(a|)+") is Repeat);
+}
+
+test("I-Regexp dot") {
+  assert(matchesAll(".", "a"));
+  assert(!matchesAll(".", "\n"));
+  assert(!matchesAll(".", "\r"));
+  assert(!matchesAll(".", ""));
+  assert(!matchesAll(".", "ab"));
+  // Unlike most host engines' dot, it matches every other line terminator.
+  assert(matchesAll(".", "\u{2028}"));
+  assert(matchesAll(".", "\u{2029}"));
+  assert(matchesAll(".", "\u{85}"));
+  // And code points, not code units.
+  assert(matchesAll("a.b", "a\u{10101}b"));
+  assert(matchesAll("...", "\u{1F600}\u{436}x"));
+  assert(matchesSome("a.b", "xa\u{1F600}bx"));
+}
+
+test("I-Regexp match is whole, search is part") {
+  assert(matchesAll("ab|cd", "cd"));
+  assert(!matchesAll("ab|cd", "abcd"));
+  assert(!matchesAll("ab|cd", "abc"));
+  assert(!matchesAll("ab|cd", "acd"));
+  assert(matchesSome("ab|cd", "xxcdxx"));
+  assert(!matchesAll("bc", "abc"));
+  assert(!matchesAll("ab", "abc"));
+  assert(matchesSome("b.?b", "bba"));
+  assert(!matchesAll("b.?b", "bba"));
+  assert(matchesAll("b.?b", "bab"));
+}
+
+test("I-Regexp caret and dollar are ordinary") {
+  assert(matchesAll("^ab.*", "^abc"));
+  assert(!matchesAll("^ab.*", "abc"));
+  assert(!matchesAll(".*bc$", "abc"));
+  assert(matchesAll("a^b", "a^b"));
+  assert(matchesAll("a$b", "a$b"));
+  assert(matchesSome("^b", "a^b"));
+  assert(!matchesSome("^b", "ba"));
+  assert(matchesAll("[$^]+", "$^"));
+}
+
+test("I-Regexp quantifiers") {
+  assert(matchesAll("a*", "aaa"));
+  assert(!matchesAll("a+", ""));
+  assert(matchesAll("a+", "aa"));
+  assert(matchesAll("ab?c", "abc"));
+  assert(matchesAll("a{3}", "aaa"));
+  assert(!matchesAll("a{3}", "aa"));
+  assert(!matchesAll("a{3}", "aaaa"));
+  assert(matchesAll("a{2,}", "aaaaa"));
+  assert(!matchesAll("a{2,}", "a"));
+  assert(matchesAll("a{2,3}", "aa"));
+  assert(matchesAll("a{2,3}", "aaa"));
+  assert(!matchesAll("a{2,3}", "aaaa"));
+  assert(matchesAll("a{002}", "aa"));
+  assert(matchesAll("(ab)+", "abab"));
+  assert(!matchesAll("(ab)+", "aba"));
+  assert(matchesAll("(a|bc){2}", "bca"));
+  assert(matchesSome("([a-z]{10}|x){5}", repeated("abcdefghij", 5)));
+  assert(matchesAll("\u{1F600}{2}", "\u{1F600}\u{1F600}"));
+}
+
+test("I-Regexp empty branches and groups") {
+  assert(!matchesAll("", "a"));
+  assert(matchesAll("|a", "a"));
+  assert(matchesAll("a()b", "ab"));
+  assert(matchesAll("(|a)b", "ab"));
+}
+
+test("I-Regexp character classes") {
+  assert(matchesAll("[a-c]+", "abcba"));
+  assert(!matchesAll("[a-c]", "d"));
+  assert(matchesAll("[^a-c]", "d"));
+  assert(matchesAll("[^a-c]", "\n"));
+  assert(!matchesAll("[^a-c]", "b"));
+  assert(matchesAll("[^a]", "\u{1F600}"));
+  assert(matchesAll("a[.b]c", "a.c"));
+  assert(matchesAll("a[.b]c", "abc"));
+  assert(!matchesAll("a[.b]c", "axc"));
+  // A dash is literal first or last.
+  assert(matchesAll("[-a]{2}", "a-"));
+  assert(matchesAll("[a-]{2}", "-a"));
+  assert(matchesAll("[^-]", "a"));
+  assert(!matchesAll("[^-]", "-"));
+  assert(matchesAll("[--]", "-"));
+  assert(matchesAll("[-a-c-]+", "-b-"));
+  assert(matchesAll("[a-cx-z]+", "azby"));
+  // Escapes in classes, also as range ends.
+  assert(matchesAll(raw"[\n\r\t\-\^]+", "\n\r\t-^"));
+  assert(!matchesAll(raw"[\n\r\t\-\^]", "a"));
+  assert(matchesAll(raw"a[\].]c", "a]c"));
+  assert(matchesAll(raw"a[\].]c", "a.c"));
+  assert(matchesAll(raw"[\[\\]+", "[\\"));
+  assert(matchesAll(raw"[\t-\r]", "\u{B}"));
+  // Specials elsewhere are literal in a class.
+  assert(matchesAll("[()*+?{}|.$]+", "()*+?{}|.$"));
+  assert(matchesAll("[^^]", "a"));
+  assert(!matchesAll("[^^]", "^"));
+  assert(matchesAll("[a^]", "^"));
+  // Code points past U+FFFF, in ranges too.
+  assert(matchesAll("[\u{1F600}-\u{1F64F}]", "\u{1F610}"));
+  assert(!matchesAll("[\u{1F600}-\u{1F64F}]", "\u{1F650}"));
+  assert(matchesAll("[^\u{1F600}]", "\u{1F601}"));
+  assert(!matchesAll("[^\u{1F600}]", "\u{1F600}"));
+}
+
+test("I-Regexp escapes") {
+  assert(matchesAll(raw"a\.c", "a.c"));
+  assert(!matchesAll(raw"a\.c", "abc"));
+  assert(matchesAll(raw"a\\.c", raw"a\bc"));
+  assert(matchesAll(raw"a\[.c", "a[bc"));
+  assert(matchesAll(raw"\(\)\*\+\-\.\?\[\\\]\^\{\|\}", "()*+-.?[\\]^{|}"));
+  assert(matchesAll(raw"\n\r\t", "\n\r\t"));
+  // Characters that need no escape.
+  assert(matchesAll(",-/:;<=>@_`~ \"'#%&!", ",-/:;<=>@_`~ \"'#%&!"));
+}
+
+test("I-Regexp valid syntax") {
+  for (let pattern of [
+    "", "a", "|", "a||b", "()", "(())", "((a)|b)*", "[a]", "[^a]", "[-]",
+    "[^-]", "[--]", "[a-]", "[-a]", "[^-a-]", "a{0}", "a{1,}", "a{1,2}",
+    "a{10,10}", raw"\{\}", "x*y+z?", "\u{10FFFF}", "\u{E000}", "\u{0}",
+  ]) {
+    assert(isIRegexp(pattern)) { pattern };
+  }
+}
+
+test("I-Regexp invalid syntax") {
+  for (let pattern of [
+    // Quantifiers need something to repeat, and don't stack.
+    "*", "+a", "?", "a**", "a*?", "a+?", "a??", "a{2}?", "a{2}{3}", "(*)",
+    "|*", "a|+",
+    // Braces are only quantifiers, and only whole ones.
+    "{", "}", "a{", "a{1", "a{1,", "a{1,2", "a{,2}", "a{}", "a{x}", "a{1,x}",
+    "{1}", "a}", "a{ 1}", "a{1 }",
+    // Groups.
+    "(", ")", "a)", "(a", "((a)", "(?:a)", "(?i)a", "(?<n>a)", "(?=a)",
+    // Classes.
+    "[", "]", "[]", "[^]", "[a", "[a-", "[^", "[a-]]", "[[]", "[a[]",
+    "[z-a]", "[---]", "[a-b-c]", "[--a]", "[a--]", "[%--]", raw"[a-\n-]",
+    // Escapes that aren't I-Regexp.
+    "\\", raw"\d", raw"\D", raw"\w", raw"\W", raw"\s", raw"\S", raw"\b",
+    raw"\B", raw"\$", raw"\/", "\\u0041", raw"\x41", raw"\1", raw"\0",
+    raw"\a", raw"\f", raw"\v", raw"\A", raw"\z", raw"\i", raw"\c",
+    raw"\k", raw"[\d]", raw"[\b]", raw"[\$]",
+    // Categories that don't exist, or aren't complete.
+    raw"\p", raw"\pL", raw"\p{", raw"\p{L", raw"\p{}", raw"\p{Lx}",
+    raw"\p{IsBasicLatin}", raw"\p{L}}", raw"\p{l}", raw"\P{Xx}", raw"\p{Lul}",
+  ]) {
+    assert(!isIRegexp(pattern)) { pattern };
+  }
+}
+
+test("I-Regexp categories aren't supported yet") {
+  // Valid I-Regexp, but rejected until std/regex has Unicode categories.
+  for (let category of [
+    "L", "Lu", "Ll", "Lm", "Lo", "Lt", "M", "Mc", "Me", "Mn", "N", "Nd", "Nl",
+    "No", "P", "Pc", "Pd", "Pe", "Pf", "Pi", "Po", "Ps", "Z", "Zl", "Zp", "Zs",
+    "S", "Sc", "Sk", "Sm", "So", "C", "Cc", "Cf", "Cn", "Co",
+  ]) {
+    let lower = "\\p{${category}}";
+    assert(iRegexpProblem(lower) == "0: ${lower} is not supported yet") { lower };
+    let upper = "[a\\P{${category}}-]";
+    assert(iRegexpProblem(upper) == "2: \\P{${category}} is not supported yet") { upper };
+  }
+}
+
+test("I-Regexp error positions") {
+  // Offsets count code points from the start of the pattern.
+  assert(iRegexpProblem("a(b|c)") == "ok");
+  assert(iRegexpProblem("ab)") == "2: unmatched ')'");
+  assert(iRegexpProblem("\u{1F600})") == "1: unmatched ')'");
+  assert(iRegexpProblem("(ab") == "3: missing ')'");
+  assert(iRegexpProblem("a**") == "2: nothing to repeat before '*'");
+  assert(iRegexpProblem("*") == "0: nothing to repeat before '*'");
+  assert(iRegexpProblem("a{2,1}") == "1: quantifier {2,1} has min greater than max");
+  assert(iRegexpProblem("a{1001}") == "1: repeat counts above 1000 are not supported");
+  assert(iRegexpProblem("a{0,99999999999999999999}") == "1: repeat counts above 1000 are not supported");
+  assert(iRegexpProblem("(.{100}){11}") == "0: patterns that expand to more than 1000 code points and classes are not supported");
+  assert(iRegexpProblem("ab{999}c") == "0: patterns that expand to more than 1000 code points and classes are not supported");
+  assert(iRegexpProblem("(a|b{999}|c){1,1}") == "0: patterns that expand to more than 1000 code points and classes are not supported");
+  assert(iRegexpProblem("(a{1000}){0}") == "ok");
+  assert(iRegexpProblem("a{998}b|c") == "ok");
+  assert(iRegexpProblem("a{1,x}") == "1: invalid quantifier; write '\\{' for a literal '{'");
+  assert(iRegexpProblem("a}") == "1: '}' must be escaped as '\\}'");
+  assert(iRegexpProblem("]") == "0: ']' must be escaped as '\\]'");
+  assert(iRegexpProblem("x[]") == "1: empty character class");
+  assert(iRegexpProblem("[ab") == "3: missing ']'");
+  assert(iRegexpProblem("[a[]") == "2: '[' must be escaped as '\\[' in a character class");
+  assert(iRegexpProblem("[z-a]") == "1: character class range z-a is out of order");
+  assert(iRegexpProblem("[a-b-c]") == "4: '-' must be escaped, or first or last in a character class");
+  assert(iRegexpProblem(raw"ab\d") == "2: \\d is not an I-Regexp escape");
+  assert(iRegexpProblem("ab\\") == "2: trailing '\\'");
+  assert(iRegexpProblem(raw"ab\p{Lu}") == "2: \\p{Lu} is not supported yet");
+  assert(iRegexpProblem(raw"[\P{Nd}]") == "1: \\P{Nd} is not supported yet");
+  assert(iRegexpProblem(raw"\p{Lx}") == "0: unknown category in \\p{...}");
+  assert(iRegexpProblem(raw"\p{L") == "0: unknown category in \\p{...}");
+}
+
+test("I-Regexp parse bubbles where parseIRegexpError reports") { test =>
+  assertBubble(test) { parseIRegexp("a{2,1}"); }
+  assertBubble(test) { compileIRegexp(raw"\p{L}"); }
+}
+
+
+test("I-Regexp nesting limit") {
+  // Built here: built by a helper function, it overflowed Kotlin Temper's
+  // stack while compiling.
+  let opens = new StringBuilder();
+  let closes = new StringBuilder();
+  for (var i = 0; i < 100; ++i) {
+    opens.append("(");
+    closes.append(")");
+  }
+  let deep = "${opens.toString()}a${closes.toString()}";
+  assert(iRegexpProblem(deep) == "ok");
+  assert(iRegexpProblem("(${deep})") == "100: groups nested more than 100 deep are not supported");
+}

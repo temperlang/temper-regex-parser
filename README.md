@@ -4,7 +4,7 @@ A regular expression parser for the Temper programming language that converts re
 
 ## Overview
 
-This library parses regex pattern syntax and builds structured `RegexNode` objects that can be compiled into executable `Regex` instances. It extends the standard regex syntax with additional features like named captures and pattern slots, and it can write nodes back out as pattern text.
+This library parses regex pattern syntax and builds structured `RegexNode` objects that can be compiled into executable `Regex` instances. It extends the standard regex syntax with additional features like named captures and pattern slots, and it can write nodes back out as pattern text. It also parses [I-Regexp](https://www.rfc-editor.org/rfc/rfc9485) (RFC 9485), the interoperable regex dialect that JSONPath's `match()` and `search()` use.
 
 ## Features
 
@@ -36,6 +36,17 @@ This library parses regex pattern syntax and builds structured `RegexNode` objec
 - Escaped special characters
 - Unicode support
 - Error messages with the position of the problem
+
+### I-Regexp (RFC 9485)
+
+`parseIRegexp` takes I-Regexp's own syntax, not the dialect above:
+- Branches (`|`), groups (`(...)`, which don't capture), and the greedy quantifiers `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`.
+- `.` matches any code point but `\n` and `\r`, including other line terminators like U+2028.
+- Classes like `[a-z]` and `[^a-z]`, where `-` is literal only first or last, and `[` must be escaped.
+- The escapes `\n`, `\r`, `\t`, and `\` before one of `()*+-.?[\]^{|}`. Others, like `\d` or `\$`, are errors.
+- `^` and `$` are ordinary characters, and braces must be escaped unless they're a quantifier.
+- `\p{...}` and `\P{...}` categories are checked, then rejected as not supported yet.
+- Patterns may expand to at most 1000 code points and classes (so counts are at most 1000), and groups may nest 100 deep, as RFC 9485's security considerations suggest.
 
 ## Installation
 
@@ -82,6 +93,18 @@ let regex = compileWith(raw"(?$dd)-(?$dd)-(?$dd)", slots) orelse panic();
 
 Capture names in slots count toward uniqueness, so a slot that holds a capture can only be used once in a pattern.
 
+### I-Regexp
+
+```temper
+let { parseIRegexp, compileIRegexp, parseIRegexpError } = import("temper-regex-parser");
+
+// JSONPath's search(): the pattern anywhere in the text.
+let found = compileIRegexp("[BR]ob").found("Bob Dylan");  // true
+// JSONPath's match(): the whole text, using entire from std/regex.
+let matched = entire(parseIRegexp("1974-05-..")).compiled().found("1974-05-27");  // true
+let error = parseIRegexpError("a{2,1}");  // offset 1, "quantifier {2,1} has min greater than max"
+```
+
 ### Formatting and Escaping
 
 ```temper
@@ -109,6 +132,15 @@ Parse and compile a pattern with pre-defined pattern slots.
 
 #### `parseError(src: String, slots: Mapped<String, RegexNode>): String?`
 Returns why a pattern doesn't parse, such as `at position 2: unexpected ')'; unmatched closing parenthesis`, or null if it parses. The position counts code points. `slots` is optional and defaults to no slots.
+
+#### `parseIRegexp(src: String): RegexNode throws Bubble`
+Parse an I-Regexp into a node that matches it anywhere in a text. Wrap it in `std/regex`'s `entire` to match a whole text.
+
+#### `compileIRegexp(src: String): Regex throws Bubble`
+Parse and compile an I-Regexp, which matches anywhere in a text.
+
+#### `parseIRegexpError(src: String): RegexSyntaxError?`
+Returns why an I-Regexp doesn't parse, or null if it parses. A `RegexSyntaxError` has the `offset` of the problem, counting code points, and a `message`.
 
 #### `format(node: RegexNode): String throws Bubble`
 Writes a node as pattern text that parses back to an equivalent node, such as `^\d+$`. Case-insensitive groups come out expanded, as in `[aA]`. Bubbles for nodes that don't come from `std/regex`, such as a `Special` defined elsewhere, and for invalid code points.
@@ -155,6 +187,7 @@ Tests cover:
 - Parser error cases and messages
 - Unicode handling
 - Formatting and escaping
+- I-Regexp syntax, errors, and matching
 
 ## Known Limitations
 
@@ -162,6 +195,8 @@ Tests cover:
 - Only the `i` and `x` inline flags are supported, and only in the group form `(?i:...)`. `(?i)` on its own is not.
 - `(?<name>...)` and Python-style `(?P...)` groups are rejected in favor of `(?name=...)`.
 - Case-insensitive matching and the shorthands only cover ASCII.
+- I-Regexp's `\p{...}` and `\P{...}` are rejected until `std/regex` has Unicode categories.
+- Matching follows each backend's `std/regex`, which still differs in places: a whole-text match through `entire` also matches before a final `\n` on Python, Java, and C#; on C#, `.` can match half of a code point past U+FFFF, and a range from `-` like `[\--/]` fails; and on Lua, patterns that can match empty often fail, and patterns of about 200 states don't compile.
 
 ## Development
 

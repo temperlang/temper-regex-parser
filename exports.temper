@@ -57,3 +57,33 @@ export let parseError(
     parser.errorMessage
   }
 }
+
+/**
+ * Parses an I-Regexp (RFC 9485) into a node that matches it anywhere in a
+ * text. For a match of the whole text, as JSONPath's match() wants, wrap it
+ * as `entire(parseIRegexp(pattern))`. Bubbles for patterns that aren't
+ * I-Regexps, and for Unicode categories like `\p{Lu}`, which aren't supported
+ * yet; parseIRegexpError says why.
+ */
+export let parseIRegexp(src: String): RegexNode throws Bubble {
+  new IRegexpParser(src).readAll()
+}
+
+/** Parses and compiles an I-Regexp, which matches anywhere in a text. */
+export let compileIRegexp(src: String): Regex throws Bubble {
+  parseIRegexp(src).compiled()
+}
+
+/** Why an I-Regexp doesn't parse, or null if it does. */
+export let parseIRegexpError(src: String): RegexSyntaxError? {
+  let parser = new IRegexpParser(src);
+  let parsed = do {
+    parser.readAll();
+    true
+  } orelse false;
+  if (parsed) {
+    null
+  } else {
+    parser.error
+  }
+}
