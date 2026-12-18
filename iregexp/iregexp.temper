@@ -14,27 +14,6 @@ let maxIRegexpSize = 1000;
 // stack.
 let maxIRegexpDepth = 100;
 
-// How big a node gets once its repeats are expanded, up to just past
-// maxIRegexpSize.
-let expandedSize(node: RegexNode): Int {
-  let limit = maxIRegexpSize + 1;
-  when (node) {
-    is CodePoints -> node.value.countBetween(String.begin, node.value.end).min(limit);
-    is Sequence -> sumOfSizes(node.items);
-    is Or -> sumOfSizes(node.items);
-    is Repeat -> (expandedSize(node.item) * (node.max ?? node.min).max(1)).min(limit);
-    else -> 1;
-  }
-}
-
-let sumOfSizes(items: List<RegexNode>): Int {
-  var size = 0;
-  for (let item of items) {
-    size = (size + expandedSize(item)).min(maxIRegexpSize + 1);
-  }
-  size
-}
-
 // I-Regexp's dot: any code point but newline and carriage return.
 let iRegexpDot: RegexNode = new CodeSet([new CodePoints("\n\r")], true);
 
@@ -92,7 +71,7 @@ class IRegexpParser(public chars: String) {
     if (!isDone()) {
       throw fail(pos, "unmatched ')'");
     }
-    if (expandedSize(result) > maxIRegexpSize) {
+    if (expandedSize(result, maxIRegexpSize) > maxIRegexpSize) {
       throw fail(String.begin, "patterns that expand to more than ${maxIRegexpSize} code points and classes are not supported");
     }
     result

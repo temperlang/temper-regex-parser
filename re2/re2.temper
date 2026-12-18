@@ -16,27 +16,6 @@ let maxRe2Depth = 100;
 
 let maxCodePoint = 0x10FFFF;
 
-// How big a node gets once its repeats are expanded, up to just past
-// maxRe2Size.
-let expandedSize(node: RegexNode): Int {
-  let limit = maxRe2Size + 1;
-  when (node) {
-    is CodePoints -> node.value.countBetween(String.begin, node.value.end).min(limit);
-    is Sequence -> sumOfSizes(node.items);
-    is Or -> sumOfSizes(node.items);
-    is Repeat -> (expandedSize(node.item) * (node.max ?? node.min).max(1)).min(limit);
-    else -> 1;
-  }
-}
-
-let sumOfSizes(items: List<RegexNode>): Int {
-  var size = 0;
-  for (let item of items) {
-    size = (size + expandedSize(item)).min(maxRe2Size + 1);
-  }
-  size
-}
-
 // Sets of code points are lists of ranges, as [lo, hi, lo, hi, ...], sorted
 // and neither overlapping nor touching.
 
@@ -212,20 +191,6 @@ let setNode(ranges: List<Int>): RegexNode {
   }
 }
 
-let isHexDigit(c: Char): Boolean {
-  isAsciiDigit(c) || (c >= char"a" && c <= char"f") || (c >= char"A" && c <= char"F")
-}
-
-let hexValue(c: Char): Int {
-  if (isAsciiDigit(c)) {
-    c - char"0"
-  } else if (c >= char"a") {
-    c - char"a" + 10
-  } else {
-    c - char"A" + 10
-  }
-}
-
 let isCodePoint(c: Int): Boolean {
   do {
     String.fromCodePoint(c);
@@ -313,7 +278,7 @@ class Re2Parser(public chars: String) {
     if (!isDone()) {
       throw fail(pos, "unmatched ')'");
     }
-    if (expandedSize(result) > maxRe2Size) {
+    if (expandedSize(result, maxRe2Size) > maxRe2Size) {
       throw fail(String.begin, "patterns that expand to more than ${maxRe2Size} code points and classes are not supported");
     }
     result
@@ -732,9 +697,10 @@ class Re2Parser(public chars: String) {
     var value = 0;
     if (matchChar(char"{")) {
       var digits = 0;
-      while (!isDone() && isHexDigit(peek())) {
+      while (true) {
+        let digit = readHexDigit() ?? break;
         // Stop growing past the largest code point, so it can't overflow.
-        value = (value * 16 + hexValue(read())).min(maxCodePoint + 1);
+        value = (value * 16 + digit).min(maxCodePoint + 1);
         digits += 1;
       }
       if (digits == 0 || !matchChar(char"}")) {
@@ -742,16 +708,27 @@ class Re2Parser(public chars: String) {
       }
     } else {
       for (var i = 0; i < 2; i += 1) {
-        if (isDone() || !isHexDigit(peek())) {
-          throw fail(start, "\\x needs two hex digits or {...}");
-        }
-        value = value * 16 + hexValue(read());
+        let digit = readHexDigit() ?? throw fail(start, "\\x needs two hex digits or {...}");
+        value = value * 16 + digit;
       }
     }
     if (!isCodePoint(value)) {
       throw fail(start, "invalid code point ${value.toString(16)}");
     }
     value
+  }
+
+  // The value of the next code point, read, if it's a hex digit, or null,
+  // with nothing read.
+  private readHexDigit(): Int? {
+    if (isDone()) {
+      return null;
+    }
+    let digit = hexValue(peek());
+    if (digit != null) {
+      read();
+    }
+    digit
   }
 
   // \p and \P, after the backslash, as the error to throw: std/regex has no

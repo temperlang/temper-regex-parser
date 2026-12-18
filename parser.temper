@@ -221,19 +221,6 @@ class Parser(
     matchChar(char"+") || matchChar(char"*") || matchChar(char"?")
   }
 
-  // The value of a hex digit, or null for anything else.
-  private hexValue(c: Char): Int? {
-    if (c >= char"0" && c <= char"9") {
-      c - char"0"
-    } else if (c >= char"a" && c <= char"f") {
-      c - char"a" + 10
-    } else if (c >= char"A" && c <= char"F") {
-      c - char"A" + 10
-    } else {
-      null
-    }
-  }
-
   private readHexDigits(count: Int, escape: String): Int throws RegexSyntaxError {
     var codePoint = 0;
     for (var i = 0; i < count; ++i) {

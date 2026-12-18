@@ -15,3 +15,16 @@ export let isAsciiLetter(c: Char): Boolean {
 export let isAsciiDigit(c: Char): Boolean {
   c >= char"0" && c <= char"9"
 }
+
+// The value of a hex digit, or null for anything else.
+export let hexValue(c: Char): Int? {
+  if (isAsciiDigit(c)) {
+    c - char"0"
+  } else if (c >= char"a" && c <= char"f") {
+    c - char"a" + 10
+  } else if (c >= char"A" && c <= char"F") {
+    c - char"A" + 10
+  } else {
+    null
+  }
+}

@@ -1,0 +1,24 @@
+// How big patterns get, which the dialects limit.
+
+let { ... } = import("std/regex");
+
+// How big a node gets once its repeats are expanded, as some backends do,
+// counting code points and classes, up to just past max.
+export let expandedSize(node: RegexNode, max: Int): Int {
+  let limit = max + 1;
+  when (node) {
+    is CodePoints -> node.value.countBetween(String.begin, node.value.end).min(limit);
+    is Sequence -> sumOfSizes(node.items, max);
+    is Or -> sumOfSizes(node.items, max);
+    is Repeat -> (expandedSize(node.item, max) * (node.max ?? node.min).max(1)).min(limit);
+    else -> 1;
+  }
+}
+
+let sumOfSizes(items: List<RegexNode>, max: Int): Int {
+  var size = 0;
+  for (let item of items) {
+    size = (size + expandedSize(item, max)).min(max + 1);
+  }
+  size
+}
