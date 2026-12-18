@@ -8,7 +8,7 @@
     export let authors = "Temper Contributors";
     export let description = "Parser for the Temper regex dialect";
     export let homepage = "https://temperlang.dev/";
-    export let license = "Apache-2.0";
+    export let license = "Apache-2.0 OR MIT";
     export let repository = "https://github.com/temperlang/temper-regex-parser";
 
 ## Backend Config
