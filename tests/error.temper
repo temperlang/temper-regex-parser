@@ -1,168 +1,167 @@
 test("ok") {
   // Verify that the infrastructure works.
   // Usually, we'll be checking for errors in this file.
-  assert(hasResult { compile("ok"); });
+  assert(parses("ok"));
 }
 
-test("unclosed capture") { test =>
-  assertBubble(test) { compile("(unclosed"); }
+test("unclosed capture") {
+  assert(!parses("(unclosed"));
 }
 
-test("unclosed code point group") { test =>
-  assertBubble(test) { compile("[group-unclosed"); }
+test("unclosed code point group") {
+  assert(!parses("[group-unclosed"));
 }
 
-test("unclosed named capture name") { test =>
-  assertBubble(test) { compile("(?name"); }
-  assertBubble(test) { compile("(?name="); }
-  assertBubble(test) { compile("(?"); }
+test("unclosed named capture name") {
+  assert(!parses("(?name"));
+  assert(!parses("(?name="));
+  assert(!parses("(?"));
 }
 
-test("unmatched closing paren") { test =>
-  assertBubble(test) { compile("abc)def"); }
-  assertBubble(test) { compile(")"); }
-  assertBubble(test) { compile("a(b)c)d"); }
+test("unmatched closing paren") {
+  assert(!parses("abc)def"));
+  assert(!parses(")"));
+  assert(!parses("a(b)c)d"));
 }
 
-test("trailing backslash") { test =>
-  assertBubble(test) { compile("abc\\"); }
-  assertBubble(test) { compile("\\"); }
+test("trailing backslash") {
+  assert(!parses("abc\\"));
+  assert(!parses("\\"));
 }
 
-test("backreferences not supported") { test =>
-  assertBubble(test) { compile("(a)\\1"); }
-  assertBubble(test) { compile("\\2"); }
-  assertBubble(test) { compile("\\9"); }
+test("backreferences not supported") {
+  assert(!parses("(a)\\1"));
+  assert(!parses("\\2"));
+  assert(!parses("\\9"));
 }
 
-test("non-word boundary not supported") { test =>
-  assertBubble(test) { compile("\\B"); }
-  assertBubble(test) { compile("\\Bword"); }
+test("non-word boundary not supported") {
+  assert(!parses("\\B"));
+  assert(!parses("\\Bword"));
 }
 
-test("unicode property escapes not supported") { test =>
-  assertBubble(test) { compile(raw"\p{Letter}"); }
-  assertBubble(test) { compile(raw"\P{Digit}"); }
+test("unicode property escapes not supported") {
+  assert(!parses(raw"\p{Letter}"));
+  assert(!parses(raw"\P{Digit}"));
 }
 
-test("inline flag groups not supported") { test =>
-  assertBubble(test) { compile("(?m:test)"); }
-  assertBubble(test) { compile("(?s:.)"); }
+test("inline flag groups not supported") {
+  assert(!parses("(?m:test)"));
+  assert(!parses("(?s:.)"));
 }
 
-test("python named captures not supported") { test =>
-  assertBubble(test) { compile("(?P<name>pattern)"); }
+test("python named captures not supported") {
+  assert(!parses("(?P<name>pattern)"));
 }
 
-test("standard named capture syntax not supported") { test =>
-  assertBubble(test) { compile("(?<name>pattern)"); }
+test("standard named capture syntax not supported") {
+  assert(!parses("(?<name>pattern)"));
 }
 
-test("quantifier min greater than max") { test =>
-  assertBubble(test) { compile("a{5,2}"); }
-  assertBubble(test) { compile("a{10,0}"); }
+test("quantifier min greater than max") {
+  assert(!parses("a{5,2}"));
+  assert(!parses("a{10,0}"));
 }
 
-test("stacked quantifiers") { test =>
-  assertBubble(test) { compile("a{2}{3}"); }
-  assertBubble(test) { compile("a*{2}"); }
-  assertBubble(test) { compile("a+??"); }
+test("stacked quantifiers") {
+  assert(!parses("a{2}{3}"));
+  assert(!parses("a*{2}"));
+  assert(!parses("a+??"));
 }
 
-test("python group syntax not supported") { test =>
-  assertBubble(test) { compile("(?P=x)"); }
-  assertBubble(test) { compile("(?P>x)"); }
+test("python group syntax not supported") {
+  assert(!parses("(?P=x)"));
+  assert(!parses("(?P>x)"));
 }
 
-test("reversed class range") { test =>
-  assertBubble(test) { compile("[z-a]"); }
+test("reversed class range") {
+  assert(!parses("[z-a]"));
 }
 
-test("quantifier overflow") { test =>
-  assertBubble(test) { compile("a{3000000000}"); }
-  assertBubble(test) { compile("a{1,99999999999}"); }
+test("quantifier overflow") {
+  assert(!parses("a{3000000000}"));
+  assert(!parses("a{1,99999999999}"));
 }
 
-test("duplicate capture names") { test =>
-  assertBubble(test) { compile("(?a=x)(?a=y)"); }
-  assertBubble(test) { compile("(?a=x)|(?a=y)"); }
-  assertBubble(test) {
-    compileWith("(?$p)(?$p)", new Map([new Pair("p", parse("(?a=x)"))]));
-  }
+test("duplicate capture names") {
+  assert(!parses("(?a=x)(?a=y)"));
+  assert(!parses("(?a=x)|(?a=y)"));
+  assert(!parsesWith("(?$p)(?$p)", new Map([new Pair("p", mustParse("(?a=x)"))])));
 }
 
-test("invalid capture names") { test =>
-  assertBubble(test) { compile("(?a-b=x)"); }
-  assertBubble(test) { compile("(?a_b=x)"); }
-  assertBubble(test) { compile("(?1a=x)"); }
-  assertBubble(test) { compile("(?my name=x)"); }
-  assertBubble(test) { compile("(? =x)"); }
-  assertBubble(test) {
-    compileWith("(?$p)", new Map([new Pair<String, RegexNode>("p", new Capture("a b", parse("x")))]));
-  }
+test("invalid capture names") {
+  assert(!parses("(?a-b=x)"));
+  assert(!parses("(?a_b=x)"));
+  assert(!parses("(?1a=x)"));
+  assert(!parses("(?my name=x)"));
+  assert(!parses("(? =x)"));
+  assert(!parsesWith("(?$p)", new Map([new Pair<String, RegexNode>("p", new Capture("a b", mustParse("x")))])));
 }
 
 test("spaces around capture name") {
-  assert(compile("(? year =\\d+)").find("in 2024").groups["year"].value == "2024");
+  assert(groupText(firstMatch(mustCompile("(? year =\\d+)"), "in 2024"), "year") == "2024");
 }
 
-test("invalid code points in escapes") { test =>
-  assertBubble(test) { compile(raw"\u{110000}"); }
-  assertBubble(test) { compile("\\u${"D800"}"); }
-  assertBubble(test) { compile("\\u${"DC00"}"); }
-  assertBubble(test) { compile("\\u${"D83D"}x"); }
+test("invalid code points in escapes") {
+  // Not raw"\u{...}": Temper misparses one before a "${...}" in the same block.
+  assert(!parses("\\u{110000}"));
+  assert(!parses("\\u${"D800"}"));
+  assert(!parses("\\u${"DC00"}"));
+  assert(!parses("\\u${"D83D"}x"));
 }
 
 test("parse error messages") {
-  assert(parseError("abc") == null);
-  assert(parseError("ab)") == "at position 2: unexpected ')'; unmatched closing parenthesis");
-  assert(parseError("a{5,2}") == "at position 6: quantifier {5,2} has min greater than max");
-  assert(parseError("(?x=a)(?x=b)") == "at position 10: duplicate capture name 'x'");
-  assert(parseError("[a") == "at position 2: missing closing ']'");
-  assert(parseError("[a-") == "at position 3: missing closing ']'");
-  assert(parseError("(?$nope)") == "at position 8: no such slot: nope");
-  assert(parseError("(?/g)a") == "at position 3: flags after a regex literal are not supported; use a group like (?i:...)");
+  assert(problemOf("abc") == "ok");
+  assert(problemOf("ab)") == "at position 2: unexpected ')'; unmatched closing parenthesis");
+  assert(problemOf("a{5,2}") == "at position 6: quantifier {5,2} has min greater than max");
+  assert(problemOf("(?x=a)(?x=b)") == "at position 10: duplicate capture name 'x'");
+  assert(problemOf("[a") == "at position 2: missing closing ']'");
+  assert(problemOf("[a-") == "at position 3: missing closing ']'");
+  assert(problemOf("(?$nope)") == "at position 8: no such slot: nope");
+  assert(problemOf("(?/g)a") == "at position 3: flags after a regex literal are not supported; use a group like (?i:...)");
 }
 
 test("brace quantifiers work") {
   // {n} exact
-  let r1 = compile("a{3}");
+  let r1 = mustCompile("a{3}");
   assert(r1.found("aaa"));
   assert(!r1.found("aa"));
-  assert(r1.find("baaaab").full.value == "aaa");
+  assert(firstMatch(r1, "baaaab").full.value == "aaa");
 
   // {n,m} range
-  let r2 = compile("a{2,4}");
+  let r2 = mustCompile("a{2,4}");
   assert(r2.found("aa"));
   assert(r2.found("aaa"));
   assert(r2.found("aaaa"));
   assert(!r2.found("a"));
 
   // {n,} unbounded
-  let r3 = compile("a{2,}");
+  let r3 = mustCompile("a{2,}");
   assert(r3.found("aa"));
   assert(r3.found("aaaaaaa"));
   assert(!r3.found("a"));
 
   // non-greedy
-  let r4 = compile("a{2,4}?");
-  let m = r4.find("aaaa").full.value;
+  let r4 = mustCompile("a{2,4}?");
+  let m = firstMatch(r4, "aaaa").full.value;
   assert(m == "aa");
 }
 
 test("brace literal fallback") {
   // {abc} is not a quantifier — treated as literals
-  assert(hasResult { compile("{abc}"); });
-  assert(compile("{abc}").found("{abc}"));
+  assert(parses("{abc}"));
+  assert(mustCompile("{abc}").found("{abc}"));
 }
 
-let assertBubble(test: Test, action: fn(): Void throws Bubble): Void {
-  assert(!hasResult(action));
-}
-
-let hasResult(action: fn(): Void throws Bubble): Boolean {
-  do {
-    action();
-    true
-  } orelse false
+test("syntax errors") {
+  let error = do {
+    parse("ab)");
+    null
+  } catch (e) {
+    e
+  };
+  assert(error is RegexError);
+  assert(error?.offset == 2);
+  assert(error?.reason == "unexpected ')'; unmatched closing parenthesis");
+  assert(error?.message == "at position 2: unexpected ')'; unmatched closing parenthesis");
 }

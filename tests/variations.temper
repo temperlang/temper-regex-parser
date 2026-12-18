@@ -1,6 +1,6 @@
-let checkVariation(test: Test, re: Regex): Void throws Bubble {
-  let check(string: String, expected: String): Void throws Bubble {
-    assert(re.find(string).full.value == expected);
+let checkVariation(test: Test, re: Regex): Void {
+  let check(string: String, expected: String): Void {
+    assert(firstMatch(re, string).full.value == expected);
   }
   check("all", "a");
   check("beautify", "b");
@@ -11,35 +11,35 @@ let checkVariation(test: Test, re: Regex): Void throws Bubble {
 }
 
 test("code set") { test =>
-  checkVariation(test, compile("[abcdef]"));
+  checkVariation(test, mustCompile("[abcdef]"));
 }
 
 test("or") { test =>
-  checkVariation(test, compile("a|b|c|d|e|f"));
+  checkVariation(test, mustCompile("a|b|c|d|e|f"));
 }
 
 test("code range") { test =>
-  checkVariation(test, compile("[a-f]"));
+  checkVariation(test, mustCompile("[a-f]"));
 }
 
 test("sub") { test =>
   let a: RegexNode = new CodePoints("a");
-  let regex = compileWith(
+  let regex = mustCompileWith(
     "(?$a-through-f)",
     new Map([
-      new Pair("a-through-f", parseWith(
+      new Pair("a-through-f", mustParseWith(
         "(?$char-a)|(?$char-b)|(?$char-c)|(?$char-d)|(?$char-e)|(?$char-f)",
         new Map([
           // Make one explicit simple string just for demo.
           new Pair("char-a", a),
-          new Pair("char-b", parseWith(
+          new Pair("char-b", mustParseWith(
             "(?$char-b)",
-            new Map([ new Pair("char-b", parse("b")) ]),
+            new Map([ new Pair("char-b", mustParse("b")) ]),
           )),
-          new Pair("char-c", parse("(?cee=c)")),
-          new Pair("char-d", parse("(d)")),
-          new Pair("char-e", parse("(e|e)")),
-          new Pair("char-f", parse("[f-f]")),
+          new Pair("char-c", mustParse("(?cee=c)")),
+          new Pair("char-d", mustParse("(d)")),
+          new Pair("char-e", mustParse("(e|e)")),
+          new Pair("char-f", mustParse("[f-f]")),
         ]),
       )),
     ]),

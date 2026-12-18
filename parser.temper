@@ -5,6 +5,11 @@ let noSlots: Mapped<String, RegexNode> =
   // Ideally, this just says `new Map([])`.
   new Map(List.of<Pair<String, RegexNode>>());
 
+// A code point as text, for messages.
+let charText(c: Char): String {
+  String.fromCodePoint(c) orelse "?"
+}
+
 let isAsciiLetter(c: Char): Boolean {
   (c >= char"a" && c <= char"z") || (c >= char"A" && c <= char"Z")
 }
@@ -181,12 +186,13 @@ let ignoreCaseParts(items: List<CodePart>): List<CodePart> {
   parts.toList()
 }
 
+// Parses the library's own dialect, throwing a RegexSyntaxError at the first
+// error.
 class Parser(
   public chars: String,
   public slots: Mapped<String, RegexNode> = noSlots,
 ) {
   public var pos: StringIndex = String.begin;
-  public var errorMessage: String? = null;
   private names: MapBuilder<String, Boolean> = new MapBuilder<String, Boolean>();
   // Inside (?x:...), whitespace and # comments are ignored.
   private var extended: Boolean = false;
@@ -194,12 +200,9 @@ class Parser(
   // members while it's built, since afterward it's an ordinary positive set.
   private var caseless: Boolean = false;
 
-  // Records the message and bubbles. Where a value is expected, follow it with
-  // bubble() anyway, since the type checker can't tell this never returns.
-  public error(e: String): Void throws Bubble {
-    let position = chars.countBetween(String.begin, pos);
-    errorMessage = "at position ${position.toString()}: ${e}";
-    bubble()
+  // The error at the current position, for `throw error(...)`.
+  public error(message: String): RegexSyntaxError {
+    new RegexSyntaxError(chars.countBetween(String.begin, pos), message)
   }
 
   public isDone(): Boolean {
@@ -208,7 +211,7 @@ class Parser(
 
   // Only call this when !isDone().
   public peek(): Char {
-    chars[pos] orelse panic()
+    chars[pos]
   }
 
   public advance(): Void {
@@ -234,13 +237,8 @@ class Parser(
     matchChar(char"+") || matchChar(char"*") || matchChar(char"?")
   }
 
-  private isHexDigit(c: Char): Boolean {
-    (c >= char"0" && c <= char"9")
-      || (c >= char"a" && c <= char"f")
-      || (c >= char"A" && c <= char"F")
-  }
-
-  private hexValue(c: Char): Int throws Bubble {
+  // The value of a hex digit, or null for anything else.
+  private hexValue(c: Char): Int? {
     if (c >= char"0" && c <= char"9") {
       c - char"0"
     } else if (c >= char"a" && c <= char"f") {
@@ -248,69 +246,62 @@ class Parser(
     } else if (c >= char"A" && c <= char"F") {
       c - char"A" + 10
     } else {
-      bubble()
+      null
     }
   }
 
-  private readHexDigits(count: Int, escape: String): Int throws Bubble {
+  private readHexDigits(count: Int, escape: String): Int throws RegexSyntaxError {
     var codePoint = 0;
     for (var i = 0; i < count; ++i) {
       if (isDone()) {
-        error("incomplete ${escape} escape");
+        throw error("incomplete ${escape} escape");
       }
-      let c = read();
-      codePoint = codePoint * 16 + (hexValue(c) orelse do {
-        error("invalid hex digit in ${escape} escape");
-        bubble()
-      });
+      let digit = hexValue(read()) ?? throw error("invalid hex digit in ${escape} escape");
+      codePoint = codePoint * 16 + digit;
     }
     codePoint
   }
 
-  private codePointsOf(codePoint: Int): CodePoints throws Bubble {
-    new CodePoints(String.fromCodePoint(codePoint) orelse do {
-      error("invalid code point ${codePoint.toString(16)}");
-      bubble()
-    })
+  private codePointsOf(codePoint: Int): CodePoints throws RegexSyntaxError {
+    new CodePoints(
+      String.fromCodePoint(codePoint) orelse throw error("invalid code point ${codePoint.toString(16)}")
+    )
   }
 
   // Parse a Unicode escape: \uXXXX (4 hex digits) or \u{X...} (1-6 hex digits)
-  private finishUnicodeEscape(): RegexNode throws Bubble {
+  private finishUnicodeEscape(): RegexNode throws RegexSyntaxError {
     if (matchChar(char"{")) {
       // Braced form: \u{X} to \u{XXXXXX}
       var codePoint = 0;
       var count = 0;
       while (!matchChar(char"}")) {
         if (isDone() || count >= 6) {
-          error("invalid unicode escape");
+          throw error("invalid unicode escape");
         }
-        let c = read();
-        codePoint = codePoint * 16 + (hexValue(c) orelse do {
-          error("invalid hex digit in unicode escape");
-          bubble()
-        });
+        let digit = hexValue(read()) ?? throw error("invalid hex digit in unicode escape");
+        codePoint = codePoint * 16 + digit;
         count = count + 1;
       }
       if (count == 0) {
-        error("empty unicode escape");
+        throw error("empty unicode escape");
       }
-      codePointsOf(codePoint)
+      try codePointsOf(codePoint)
     } else {
       // Fixed form: \uXXXX (exactly 4 hex digits)
-      var codePoint = readHexDigits(4, "unicode");
+      var codePoint = try readHexDigits(4, "unicode");
       // As in JavaScript, a code point above U+FFFF is written as two escapes,
       // a high surrogate then a low surrogate.
       if (codePoint >= 0xD800 && codePoint <= 0xDBFF) {
         if (!matchChar(char"\\") || !matchChar(char"u")) {
-          error("high surrogate must be followed by a low surrogate");
+          throw error("high surrogate must be followed by a low surrogate");
         }
-        let low = readHexDigits(4, "unicode");
+        let low = try readHexDigits(4, "unicode");
         if (low < 0xDC00 || low > 0xDFFF) {
-          error("high surrogate must be followed by a low surrogate");
+          throw error("high surrogate must be followed by a low surrogate");
         }
         codePoint = 0x10000 + (codePoint - 0xD800) * 0x400 + (low - 0xDC00);
       }
-      codePointsOf(codePoint)
+      try codePointsOf(codePoint)
     }
   }
 
@@ -329,7 +320,7 @@ class Parser(
 
   // Skips (?#...) comments, and inside (?x:...) also whitespace and comments
   // from # to the end of the line.
-  private skipIgnored(): Void throws Bubble {
+  private skipIgnored(): Void throws RegexSyntaxError {
     while (!isDone()) {
       if (extended && isPatternSpace(peek())) {
         advance();
@@ -340,7 +331,7 @@ class Parser(
       } else if (matchText("(?#")) {
         while (!matchChar(char")")) {
           if (isDone()) {
-            error("missing closing paren in (?#...)");
+            throw error("missing closing paren in (?#...)");
           }
           advance();
         }
@@ -361,7 +352,7 @@ class Parser(
 
   // Parse a flag group: (?i:...) matches ASCII letters in either case, and
   // (?x:...) ignores whitespace and # comments. Flags can combine, as in (?ix:...).
-  private readFlagGroup(): RegexNode throws Bubble {
+  private readFlagGroup(): RegexNode throws RegexSyntaxError {
     let outerExtended = extended;
     let outerCaseless = caseless;
     while (!matchChar(char":")) {
@@ -371,16 +362,16 @@ class Parser(
       } else if (flag == char"x") {
         extended = true;
       } else {
-        error("inline flag (?${String.fromCodePoint(flag)}:...) is not supported");
+        throw error("inline flag (?${charText(flag)}:...) is not supported");
       }
     }
-    let regex = readOr();
+    let regex = try readOr();
     // An enclosing (?i:...) already rewrites this group.
     let rewrite = caseless && !outerCaseless;
     extended = outerExtended;
     caseless = outerCaseless;
     if (!matchChar(char")")) {
-      error("closing paren");
+      throw error("closing paren");
     }
     if (rewrite) {
       ignoreCase(regex)
@@ -404,7 +395,7 @@ class Parser(
     }
   }
 
-  public charClassBody(): RegexNode throws Bubble {
+  public charClassBody(): RegexNode throws RegexSyntaxError {
     let invert = matchChar(char"^");
     let opts = new ListBuilder<CodePart>();
     // \D, \S, and \W can't go in a CodeSet, so they're kept apart.
@@ -414,7 +405,7 @@ class Parser(
     let negatedMembers = new ListBuilder<String>();
     while (!matchChar(char"]")) {
       if (isDone()) {
-        error("missing closing ']'");
+        throw error("missing closing ']'");
       }
       if (atShorthand()) {
         advance();
@@ -434,11 +425,11 @@ class Parser(
             opts.add(new CodePoints("-"));
             break;
           }
-          error("invalid range edge");
+          throw error("invalid range edge");
         }
         continue;
       }
-      let first = charClassUnit();
+      let first = try charClassUnit();
       if (matchChar(char"-")) {
         if (matchChar(char"]")) {
           // Exit on square bracket either way. Would need escaped.
@@ -447,13 +438,13 @@ class Parser(
           break;
         }
         if (isDone()) {
-          error("missing closing ']'");
+          throw error("missing closing ']'");
         }
-        let second = charClassUnit();
-        let min = extractCode(first);
-        let max = extractCode(second);
+        let second = try charClassUnit();
+        let min = try extractCode(first);
+        let max = try extractCode(second);
         if (min > max) {
-          error("character class range is out of order");
+          throw error("character class range is out of order");
         }
         opts.add(new CodeRange(min, max));
       } else {
@@ -483,67 +474,68 @@ class Parser(
     }
   }
 
-  private charClassUnit(): CodePart throws Bubble {
+  private charClassUnit(): CodePart throws RegexSyntaxError {
     if (matchChar(char "\\")) {
       // \b inside a character class means backspace (U+0008), not word boundary
       if (matchChar(char"b")) {
-        new CodePoints(String.fromCodePoint(8))
+        new CodePoints("\u{8}")
       } else {
         // charClassBody handles shorthands itself, so this only sees one that
         // ends a range, like [a-\D], or an anchor like \A. Neither is allowed.
-        let escape = finishEscape();
-        escape as CodePart orelse do {
-          error("escape not allowed in a character class");
-          bubble()
+        let escape = try finishEscape();
+        if (escape is CodePart) {
+          escape
+        } else {
+          throw error("escape not allowed in a character class")
         }
       }
     } else {
-      new CodePoints(String.fromCodePoint(read()))
+      try codePointsOf(read())
     }
   }
 
-  private extractCode(codePart: CodePart): Int throws Bubble {
-    (codePart as CodePoints).value[String.begin] orelse do {
-      error("invalid range edge");
-      bubble()
+  private extractCode(codePart: CodePart): Int throws RegexSyntaxError {
+    if (codePart is CodePoints) {
+      codePart.value[String.begin]
+    } else {
+      throw error("invalid range edge")
     }
   }
 
   // Parse a hex escape: \xNN (exactly 2 hex digits)
-  private finishHexEscape(): RegexNode throws Bubble {
-    new CodePoints(String.fromCodePoint(readHexDigits(2, "hex")))
+  private finishHexEscape(): RegexNode throws RegexSyntaxError {
+    try codePointsOf(try readHexDigits(2, "hex"))
   }
 
-  private finishEscape(): RegexNode throws Bubble {
+  private finishEscape(): RegexNode throws RegexSyntaxError {
     if (isDone()) {
-      error("trailing '\\' at end of pattern");
+      throw error("trailing '\\' at end of pattern");
     }
     var escapeCode = peek();
     if (matchChar(char"0")) {
-      new CodePoints(String.fromCodePoint(0))
+      new CodePoints("\u{0}")
     } else if (matchChar(char"a")) {
-      new CodePoints(String.fromCodePoint(7))   // bell
+      new CodePoints("\u{7}")   // bell
     } else if (matchChar(char"A")) {
       Begin
     } else if (matchChar(char"b")) {
       WordBoundary
     } else if (matchChar(char"B")) {
-      error("\\B (non-word boundary) is not supported");
-      bubble()
+      throw error("\\B (non-word boundary) is not supported")
     } else if (matchChar(char"c")) {
       // Control character: \cA (or \ca) is U+0001, through \cZ, U+001A
       if (isDone() || !isAsciiLetter(peek())) {
-        error("\\c must be followed by a letter");
+        throw error("\\c must be followed by a letter");
       }
-      new CodePoints(String.fromCodePoint(read() % 32))
+      try codePointsOf(read() % 32)
     } else if (matchChar(char"d")) {
       Digit
     } else if (matchChar(char"D")) {
       new CodeSet([Digit], true)
     } else if (matchChar(char"e")) {
-      new CodePoints(String.fromCodePoint(0x1B))  // escape
+      new CodePoints("\u{1B}")  // escape
     } else if (matchChar(char"f")) {
-      new CodePoints(String.fromCodePoint(12))  // form feed
+      new CodePoints("\u{C}")  // form feed
     } else if (matchChar(char"n")) {
       new CodePoints("\n")
     } else if (matchChar(char"r")) {
@@ -555,29 +547,26 @@ class Parser(
     } else if (matchChar(char"t")) {
       new CodePoints("\t")
     } else if (matchChar(char"u")) {
-      finishUnicodeEscape()
+      try finishUnicodeEscape()
     } else if (matchChar(char"v")) {
-      new CodePoints(String.fromCodePoint(11))  // vertical tab
+      new CodePoints("\u{B}")  // vertical tab
     } else if (matchChar(char"w")) {
       Word
     } else if (matchChar(char"W")) {
       new CodeSet([Word], true)
     } else if (matchChar(char"x")) {
-      finishHexEscape()
+      try finishHexEscape()
     } else if (matchChar(char"z")) {
       End
     } else if (isAsciiPunctuation(escapeCode) || escapeCode == char" ") {
       advance();
-      new CodePoints(String.fromCodePoint(escapeCode))
+      try codePointsOf(escapeCode)
     } else if (peek() >= char"1" && peek() <= char"9") {
-      error("backreferences (\\${String.fromCodePoint(peek())}) are not supported");
-      bubble()
+      throw error("backreferences (\\${charText(peek())}) are not supported")
     } else if (matchChar(char"p") || matchChar(char"P")) {
-      error("Unicode property escapes (\\p{...}) are not supported");
-      bubble()
+      throw error("Unicode property escapes (\\p{...}) are not supported")
     } else {
-      error("unknown escape sequence: \\${String.fromCodePoint(peek())}");
-      bubble()
+      throw error("unknown escape sequence: \\${charText(peek())}")
     }
   }
 
@@ -587,10 +576,10 @@ class Parser(
   public var braceMax: Int = 0;
 
   // Reads the next digit onto the end of count.
-  private appendDigit(count: Int): Int throws Bubble {
+  private appendDigit(count: Int): Int throws RegexSyntaxError {
     let digit = read() - char"0";
     if (count > (0x7FFFFFFF - digit) / 10) {
-      error("repeat count is too large");
+      throw error("repeat count is too large");
     }
     count * 10 + digit
   }
@@ -598,7 +587,7 @@ class Parser(
   // Try to parse a {n}, {n,}, or {n,m} quantifier.
   // Sets braceMin/braceMax and returns true on success.
   // Returns false and backtracks if not a valid quantifier.
-  private tryParseBraceQuantifier(): Boolean throws Bubble {
+  private tryParseBraceQuantifier(): Boolean throws RegexSyntaxError {
     let savedPos = pos;
     if (!matchChar(char"{")) {
       return false;
@@ -607,7 +596,7 @@ class Parser(
     var min = 0;
     var minDigits = 0;
     while (!isDone() && peek() >= char"0" && peek() <= char"9") {
-      min = appendDigit(min);
+      min = try appendDigit(min);
       minDigits = minDigits + 1;
     }
     if (minDigits == 0) {
@@ -628,7 +617,7 @@ class Parser(
     var max = 0;
     var maxDigits = 0;
     while (!isDone() && peek() >= char"0" && peek() <= char"9") {
-      max = appendDigit(max);
+      max = try appendDigit(max);
       maxDigits = maxDigits + 1;
     }
     if (!matchChar(char"}")) {
@@ -645,17 +634,17 @@ class Parser(
     true
   }
 
-  public readPostfix(exist: RegexNode): RegexNode throws Bubble {
+  public readPostfix(exist: RegexNode): RegexNode throws RegexSyntaxError {
     let repeat = if (matchChar(char"+")) {
       new Repeat(exist, 1, null, matchChar(char"?"))
     } else if (matchChar(char"*")) {
       new Repeat(exist, 0, null, matchChar(char"?"))
     } else if (matchChar(char"?")) {
       new Repeat(exist, 0, 1, matchChar(char"?"))
-    } else if (tryParseBraceQuantifier()) {
+    } else if (try tryParseBraceQuantifier()) {
       let nonGreedy = matchChar(char"?");
       if (braceMax != -1 && braceMin > braceMax) {
-        error("quantifier {${braceMin.toString()},${braceMax.toString()}} has min greater than max");
+        throw error("quantifier {${braceMin.toString()},${braceMax.toString()}} has min greater than max");
       }
       if (braceMax == -1) {
         new Repeat(exist, braceMin, null, nonGreedy)
@@ -665,93 +654,84 @@ class Parser(
     } else {
       return exist;
     };
-    if (matchRepeat() || tryParseBraceQuantifier()) {
-      error("nothing to repeat");
+    if (matchRepeat() || try tryParseBraceQuantifier()) {
+      throw error("nothing to repeat");
     }
     repeat
   }
 
-  private claimName(name: String): Void throws Bubble {
+  private claimName(name: String): Void throws RegexSyntaxError {
     if (!isCaptureName(name)) {
-      error("invalid capture name '${name}'; use an ASCII letter followed by ASCII letters or digits");
+      throw error("invalid capture name '${name}'; use an ASCII letter followed by ASCII letters or digits");
     }
     if (names.has(name)) {
-      error("duplicate capture name '${name}'");
+      throw error("duplicate capture name '${name}'");
     }
     names[name] = true;
   }
 
   // Slots can hold captures too, and every name in the pattern must be unique.
-  private claimNames(node: RegexNode): Void throws Bubble {
+  private claimNames(node: RegexNode): Void throws RegexSyntaxError {
     when (node) {
       is Capture -> do {
-        claimName(node.name);
-        claimNames(node.item);
+        try claimName(node.name);
+        try claimNames(node.item);
       }
       is Or -> do {
         for (let item of node.items) {
-          claimNames(item);
+          try claimNames(item);
         }
       }
       is Sequence -> do {
         for (let item of node.items) {
-          claimNames(item);
+          try claimNames(item);
         }
       }
-      is Repeat -> claimNames(node.item);
+      is Repeat -> try claimNames(node.item);
     }
   }
 
-  public readSingle(): RegexNode throws Bubble {
+  public readSingle(): RegexNode throws RegexSyntaxError {
     if (matchChar(char"[")) {
-      charClassBody()
+      try charClassBody()
     } else if (matchChar(char"(")) {
       if (matchChar(char"?")) {
         // non capturing group
         if (matchChar(char":")) {
-          let regex = readOr();
+          let regex = try readOr();
           if (!matchChar(char")")) {
-            error("closing paren");
+            throw error("closing paren");
           }
           regex
         } else if (matchChar(char"$")) {
           let parts = new StringBuilder();
           while (!matchChar(char")")) {
             if (isDone()) {
-              error("missing closing paren in (?$...)");
+              throw error("missing closing paren in (?$...)");
             }
-            parts.appendCodePoint(read());
+            parts.appendCodePoint(read()) orelse panic();
           }
           let str = parts.toString();
-          let slot = slots[str] orelse do {
-            error("no such slot: ${str}");
-            bubble()
-          };
-          claimNames(slot);
+          let slot = slots[str] orelse throw error("no such slot: ${str}");
+          try claimNames(slot);
           slot
         } else if (matchChar(char"/")) {
           // The Temper compiler passes /a/g to this parser as (?/g)a.
-          error("flags after a regex literal are not supported; use a group like (?i:...)");
-          bubble()
+          throw error("flags after a regex literal are not supported; use a group like (?i:...)")
         } else if (matchChar(char"=")) {
-          error("positive lookhead is not supported");
-          bubble()
+          throw error("positive lookhead is not supported")
         } else if (matchChar(char"<")) {
           if (matchChar(char"=")) {
-            error("positive lookbehind (?<=...) is not supported");
-            bubble()
+            throw error("positive lookbehind (?<=...) is not supported")
           } else if (matchChar(char"!")) {
-            error("negative lookbehind (?<!...) is not supported");
-            bubble()
+            throw error("negative lookbehind (?<!...) is not supported")
           } else {
-            error("(?<name>...) named capture syntax is not supported; use (?name=pattern) instead");
-            bubble()
+            throw error("(?<name>...) named capture syntax is not supported; use (?name=pattern) instead")
           }
         } else if (matchChar(char"!")) {
-          error("negative lookahead is not supported");
-          bubble()
+          throw error("negative lookahead is not supported")
         } else if (atFlagGroup()) {
-          readFlagGroup()
+          try readFlagGroup()
         } else {
           // Detect common unsupported syntax before named capture parsing
           if (!isDone()) {
@@ -760,7 +740,7 @@ class Parser(
             if (!isDone()) {
               if (fc == char"P" && (peek() == char"<" || peek() == char"=" || peek() == char">")) {
                 // (?P<name>...), (?P=name), (?P>name) — Python-style groups
-                error("Python-style (?P...) groups are not supported; use (?name=pattern) instead");
+                throw error("Python-style (?P...) groups are not supported; use (?name=pattern) instead");
               }
             }
             pos = checkPos;
@@ -769,24 +749,24 @@ class Parser(
           let str = new StringBuilder();
           while (matchChar(char" ")) {}
           while (!isDone() && peek() != char" " && peek() != char"=") {
-            str.appendCodePoint(read());
+            str.appendCodePoint(read()) orelse panic();
           }
           while (matchChar(char" ")) {}
           if (!matchChar(char"=")) {
-            error("missing = in (?${str.toString()}=...)");
+            throw error("missing = in (?${str.toString()}=...)");
           }
           let name = str.toString();
-          claimName(name);
-          let regex = readOr();
+          try claimName(name);
+          let regex = try readOr();
           if (!matchChar(char")")) {
-            error("closing paren");
+            throw error("closing paren");
           }
           new Capture(name, regex)
         }
       } else {
-        let regex = readOr();
+        let regex = try readOr();
         if (!matchChar(char")")) {
-          error("closing paren");
+          throw error("closing paren");
         }
         regex
       }
@@ -797,27 +777,26 @@ class Parser(
     } else if (matchChar(char".")) {
       Dot
     } else if (matchChar(char "\\")) {
-      finishEscape()
+      try finishEscape()
     } else if (matchRepeat()) {
-      error("invalid repeat");
-      bubble()
+      throw error("invalid repeat")
     } else {
-      new CodePoints(String.fromCodePoint(read()))
+      try codePointsOf(read())
     }
   }
 
-  public readSeq(): RegexNode throws Bubble {
+  public readSeq(): RegexNode throws RegexSyntaxError {
     let seq = new ListBuilder<RegexNode>();
     // Maintain a buffer for sequential code points.
     let codeBuffer = new ListBuilder<String>();
-    let popCodeBuffer(): Void throws Bubble {
+    let popCodeBuffer(): Void {
       if (!codeBuffer.isEmpty) {
         // TODO If we add `clear` to StringBuilder, we can use that here.
         seq.add(new CodePoints(codeBuffer.join("") { it => it }));
         codeBuffer.clear();
       }
     }
-    let add(regex: RegexNode): Void throws Bubble {
+    let add(regex: RegexNode): Void {
       when (regex) {
         is CodePoints -> codeBuffer.add(regex.value);
         else -> do {
@@ -827,11 +806,11 @@ class Parser(
       }
     }
     // Loop through everything at this level.
-    skipIgnored();
+    try skipIgnored();
     while (!isDone() && peek() != char"|" && peek() != char")") {
-      let single = readSingle();
-      skipIgnored();
-      let regex = readPostfix(single);
+      let single = try readSingle();
+      try skipIgnored();
+      let regex = try readPostfix(single);
       when (regex) {
         // A group like (?:b.) in a(?:b.)c needs no nesting.
         is Sequence -> do {
@@ -841,7 +820,7 @@ class Parser(
         }
         else -> add(regex);
       }
-      skipIgnored();
+      try skipIgnored();
     }
     popCodeBuffer();
     // Finish result.
@@ -851,13 +830,13 @@ class Parser(
     }
   }
 
-  public readOr(): RegexNode throws Bubble {
+  public readOr(): RegexNode throws RegexSyntaxError {
     let ors = new ListBuilder<RegexNode>();
     while (!isDone() && peek() != char")") {
       if (ors.length != 0 && !matchChar(char"|")) {
-        error("or");
+        throw error("or");
       }
-      let regex = readSeq();
+      let regex = try readSeq();
       when (regex) {
         // A group like (?:a|b) in (?:a|b)|c needs no nesting.
         is Or -> ors.addAll(regex.items);
@@ -873,10 +852,10 @@ class Parser(
     }
   }
 
-  public readAll(): RegexNode throws Bubble {
-    let result = readOr();
+  public readAll(): RegexNode throws RegexSyntaxError {
+    let result = try readOr();
     if (!isDone()) {
-      error("unexpected ')'; unmatched closing parenthesis");
+      throw error("unexpected ')'; unmatched closing parenthesis");
     }
     result
   }

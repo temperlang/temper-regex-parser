@@ -1,10 +1,10 @@
 // Tests for format and escape
 
-let checkFormat(test: Test, pattern: String, expected: String): Void throws Bubble {
-  let text = format(parse(pattern));
+let checkFormat(test: Test, pattern: String, expected: String): Void {
+  let text = format(mustParse(pattern)) ?? panic();
   assert(text == expected);
   // The formatted text parses back to the same thing.
-  assert(format(parse(text)) == expected);
+  assert(format(mustParse(text)) == expected);
 }
 
 test("format") { test =>
@@ -35,5 +35,5 @@ test("format hand-built nodes") {
 
 test("escape") {
   assert(escape("1+1=2? (yes)") == raw"1\+1=2\? \(yes\)");
-  assert(compile(escape("a.b*[c]")).find("xa.b*[c]x").full.value == "a.b*[c]");
+  assert(firstMatch(mustCompile(escape("a.b*[c]")), "xa.b*[c]x").full.value == "a.b*[c]");
 }

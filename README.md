@@ -64,14 +64,14 @@ let node = parse(raw"[a-z]+\d{2,4}") orelse panic();
 
 // Compile directly to an executable Regex
 let regex = compile(raw"\d{3}-\d{4}") orelse panic();
-let match = regex.find("Call 555-1234") orelse panic();
+let match = regex.find("Call 555-1234") ?? panic();
 ```
 
 ### Named Captures
 
 ```temper
 let regex = compile(raw"(?year=\d{4})-(?month=\d{2})-(?day=\d{2})") orelse panic();
-let match = regex.find("Date: 2024-12-25") orelse panic();
+let match = regex.find("Date: 2024-12-25") ?? panic();
 
 let year = match.groups["year"] orelse panic();
 console.log(year.value);  // "2024"
@@ -96,13 +96,14 @@ Capture names in slots count toward uniqueness, so a slot that holds a capture c
 ### I-Regexp
 
 ```temper
-let { parseIRegexp, compileIRegexp, parseIRegexpError } = import("temper-regex-parser");
+let { parseIRegexp, compileIRegexp } = import("temper-regex-parser");
 
 // JSONPath's search(): the pattern anywhere in the text.
-let found = compileIRegexp("[BR]ob").found("Bob Dylan");  // true
+let found = (compileIRegexp("[BR]ob") orelse panic()).found("Bob Dylan");  // true
 // JSONPath's match(): the whole text, using entire from std/regex.
-let matched = entire(parseIRegexp("1974-05-..")).compiled().found("1974-05-27");  // true
-let error = parseIRegexpError("a{2,1}");  // offset 1, "quantifier {2,1} has min greater than max"
+let node = parseIRegexp("1974-05-..") orelse panic();
+let matched = entire(node).compiled().found("1974-05-27");  // true
+let offset = parseIRegexp("a{2,1}") catch (e) { e.offset };  // 1
 ```
 
 ### Formatting and Escaping
@@ -110,7 +111,7 @@ let error = parseIRegexpError("a{2,1}");  // offset 1, "quantifier {2,1} has min
 ```temper
 let { escape, format } = import("temper-regex-parser");
 
-let text = format(parse(raw"\A\d+\z") orelse panic()) orelse panic();  // "^\d+$"
+let text = format(parse(raw"\A\d+\z") orelse panic()) ?? panic();  // "^\d+$"
 let literal = escape("1+1=2?");  // "1\+1=2\?"
 ```
 
@@ -118,32 +119,29 @@ let literal = escape("1+1=2?");  // "1\+1=2\?"
 
 ### Functions
 
-#### `parse(src: String): RegexNode throws Bubble`
-Parse a regex pattern string into a RegexNode AST.
+#### `parse(src: String): RegexNode throws RegexSyntaxError`
+Parse a regex pattern string into a RegexNode AST. Throws a `RegexSyntaxError` if it doesn't parse.
 
-#### `compile(src: String): Regex throws Bubble`
-Parse and compile a regex pattern string into an executable Regex.
+#### `compile(src: String): Regex throws RegexSyntaxError`
+Parse and compile a regex pattern string into an executable Regex. Throws a `RegexSyntaxError` if it doesn't parse.
 
-#### `parseWith(src: String, slots: Mapped<String, RegexNode>): RegexNode throws Bubble`
-Parse a pattern with pre-defined pattern slots.
+#### `parseWith(src: String, slots: Mapped<String, RegexNode>): RegexNode throws RegexSyntaxError`
+Parse a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` if it doesn't parse.
 
-#### `compileWith(src: String, slots: Mapped<String, RegexNode>): Regex throws Bubble`
-Parse and compile a pattern with pre-defined pattern slots.
+#### `compileWith(src: String, slots: Mapped<String, RegexNode>): Regex throws RegexSyntaxError`
+Parse and compile a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` if it doesn't parse.
 
-#### `parseError(src: String, slots: Mapped<String, RegexNode>): String?`
-Returns why a pattern doesn't parse, such as `at position 2: unexpected ')'; unmatched closing parenthesis`, or null if it parses. The position counts code points. `slots` is optional and defaults to no slots.
+#### `parseIRegexp(src: String): RegexNode throws RegexSyntaxError`
+Parse an I-Regexp into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't one. Wrap it in `std/regex`'s `entire` to match a whole text.
 
-#### `parseIRegexp(src: String): RegexNode throws Bubble`
-Parse an I-Regexp into a node that matches it anywhere in a text. Wrap it in `std/regex`'s `entire` to match a whole text.
+#### `compileIRegexp(src: String): Regex throws RegexSyntaxError`
+Parse and compile an I-Regexp, which matches anywhere in a text. Throws a `RegexSyntaxError` if it isn't one.
 
-#### `compileIRegexp(src: String): Regex throws Bubble`
-Parse and compile an I-Regexp, which matches anywhere in a text.
+#### `RegexSyntaxError`
+Where and why a pattern doesn't parse, in either dialect: the `offset` of the problem, counting code points, and the `reason`, such as `unexpected ')'; unmatched closing parenthesis`. Its `message` gives both, as `at position 2: unexpected ')'; unmatched closing parenthesis`. It's under `RegexError`, the root of this library's errors.
 
-#### `parseIRegexpError(src: String): RegexSyntaxError?`
-Returns why an I-Regexp doesn't parse, or null if it parses. A `RegexSyntaxError` has the `offset` of the problem, counting code points, and a `message`.
-
-#### `format(node: RegexNode): String throws Bubble`
-Writes a node as pattern text that parses back to an equivalent node, such as `^\d+$`. Case-insensitive groups come out expanded, as in `[aA]`. Bubbles for nodes that don't come from `std/regex`, such as a `Special` defined elsewhere, and for invalid code points.
+#### `format(node: RegexNode): String?`
+Writes a node as pattern text that parses back to an equivalent node, such as `^\d+$`. Case-insensitive groups come out expanded, as in `[aA]`. Null for nodes that don't come from `std/regex`, such as a `Special` defined elsewhere, and for invalid code points.
 
 #### `escape(text: String): String`
 Escapes text so it matches literally when put in a pattern, outside of a `(?x:...)` group.
@@ -158,24 +156,26 @@ The parser simplifies as it goes, so a tree may not mirror the pattern's syntax:
 
 ## Error Handling
 
-All parsing functions use Temper's `Bubble` error handling, and stop at the first error. Call `parseError` with the same arguments to get the reason:
+The parsing functions throw a `RegexSyntaxError` at the first error, which says where and why:
 
 ```temper
-let { parse, parseError } = import("temper-regex-parser");
+let { parse } = import("temper-regex-parser");
 
-let pattern = raw"[unclosed";
-let node = parse(pattern) orelse do {
-  console.log(parseError(pattern) ?? "");  // "at position 9: missing closing ']'"
-  panic()
+let node = parse(raw"[unclosed") catch (e) {
+  console.log(e.message);  // "at position 9: missing closing ']'"
+  null
 };
 ```
 
+Earlier versions bubbled (`throws Bubble`) and had `parseError` and `parseIRegexpError` to say why; a caught `RegexSyntaxError` says so now, from the one parse.
+
 ## Testing
 
-Run the test suite:
+The tests are in `tests/`, a module of their own that imports the library. Run them on Temper's interpreter, or on any backend:
 
 ```bash
 temper test
+temper test -b cpp -b csharp -b java -b js -b lua -b py -b rust
 ```
 
 Tests cover:
@@ -200,4 +200,4 @@ Tests cover:
 
 ## Development
 
-Built with Temper and compiled to multiple target languages. The parser uses recursive descent and stops at the first error.
+Built with Temper's current compiler (the Rust one, from temperlang/temper), for now its error-custom-kinds branch, whose declared errors this library throws, and compiled to multiple target languages. The parser uses recursive descent and stops at the first error.

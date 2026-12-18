@@ -1,12 +1,13 @@
 // Writes RegexNode trees back out as pattern text in this library's dialect.
+// Each step returns false, or null, for what it can't write.
 
 let isMeta(c: Char): Boolean {
   hasCode("\\^$.|?*+()[]{}", c)
 }
 
 // Appends a code point so that it parses back as itself, in a character class
-// or out of one.
-let appendCode(out: StringBuilder, code: Int, inClass: Boolean): Void throws Bubble {
+// or out of one. False for an invalid code point.
+let appendCode(out: StringBuilder, code: Int, inClass: Boolean): Boolean {
   when (code) {
     0x9 -> out.append("\\t");
     0xA -> out.append("\\n");
@@ -16,19 +17,24 @@ let appendCode(out: StringBuilder, code: Int, inClass: Boolean): Void throws Bub
     else -> if (code < 0x20 || code == 0x7F) {
       out.append("\\u{${code.toString(16)}}");
     } else {
+      let text = String.fromCodePoint(code) orelse null;
+      if (text == null) {
+        return false;
+      }
       if (isMeta(code) || (inClass && code == char"-")) {
         out.append("\\");
       }
-      out.appendCodePoint(code);
+      out.append(text);
     }
   }
+  true
 }
 
 // std/regex doesn't export the classes behind its specials, and Temper can't
 // compare objects for identity, so this tells them apart by what they match,
-// compiling one or two small regexes. Any other special bubbles. std/regex
+// compiling one or two small regexes. Any other special is null. std/regex
 // compiles one it doesn't know to nothing, so it matches everywhere.
-let specialText(special: Special): String throws Bubble {
+let specialText(special: Special): String? {
   if (special is SpecialSet) {
     let regex = special.compiled();
     // Whether it matches "5", "a", and " ".
@@ -36,7 +42,7 @@ let specialText(special: Special): String throws Bubble {
       "true false false" -> "\\d";
       "false false true" -> "\\s";
       "true true false" -> "\\w";
-      else -> bubble();
+      else -> null;
     }
   } else {
     // With S as the special, whether aS matches "a" and "ab", then whether Sa
@@ -48,39 +54,62 @@ let specialText(special: Special): String throws Bubble {
       "false false true false" -> "^";
       "true false false false" -> "$";
       "true false true false" -> "\\b";
-      else -> bubble();
+      else -> null;
     }
   }
 }
 
-let formatSet(out: StringBuilder, set: CodeSet): Void throws Bubble {
-  if (set.negated && set.items.length == 1 && set.items[0] is SpecialSet) {
+// Appends text, or returns false for null.
+let appendText(out: StringBuilder, text: String?): Boolean {
+  if (text == null) {
+    return false;
+  }
+  out.append(text);
+  true
+}
+
+let formatSet(out: StringBuilder, set: CodeSet): Boolean {
+  let only = if (set.items.length == 1) { set.items[0] } else { null };
+  if (set.negated && only is SpecialSet) {
     // [^\d] is \D.
-    out.append(when (specialText(set.items[0] as SpecialSet)) {
+    return appendText(out, when (specialText(only)) {
       "\\d" -> "\\D";
       "\\s" -> "\\S";
-      else -> "\\W";
+      "\\w" -> "\\W";
+      else -> null;
     });
-    return;
   }
   out.append(if (set.negated) { "[^" } else { "[" });
   for (let item of set.items) {
-    when (item) {
-      is CodePoints -> do {
-        for (let c of item.value) {
-          appendCode(out, c, true);
-        }
-      }
-      is CodeRange -> do {
-        appendCode(out, item.min, true);
-        out.append("-");
-        appendCode(out, item.max, true);
-      }
-      is SpecialSet -> out.append(specialText(item));
-      else -> bubble();
+    let ok = when (item) {
+      is CodePoints -> appendCodes(out, item.value, true);
+      is CodeRange -> appendRange(out, item);
+      is SpecialSet -> appendText(out, specialText(item));
+      else -> false;
+    };
+    if (!ok) {
+      return false;
     }
   }
   out.append("]");
+  true
+}
+
+let appendCodes(out: StringBuilder, text: String, inClass: Boolean): Boolean {
+  for (let c of text) {
+    if (!appendCode(out, c, inClass)) {
+      return false;
+    }
+  }
+  true
+}
+
+let appendRange(out: StringBuilder, range: CodeRange): Boolean {
+  if (!appendCode(out, range.min, true)) {
+    return false;
+  }
+  out.append("-");
+  appendCode(out, range.max, true)
 }
 
 // Whether a node needs (?:...) around it before a quantifier.
@@ -93,29 +122,27 @@ let needsGroupToRepeat(node: RegexNode): Boolean {
   }
 }
 
-let formatGrouped(out: StringBuilder, node: RegexNode, grouped: Boolean): Void throws Bubble {
+let formatGrouped(out: StringBuilder, node: RegexNode, grouped: Boolean): Boolean {
   if (grouped) {
     out.append("(?:");
-    formatTo(out, node);
+    if (!formatTo(out, node)) {
+      return false;
+    }
     out.append(")");
+    true
   } else {
-    formatTo(out, node);
+    formatTo(out, node)
   }
 }
 
-let formatTo(out: StringBuilder, node: RegexNode): Void throws Bubble {
+let formatTo(out: StringBuilder, node: RegexNode): Boolean {
   when (node) {
-    is CodePoints -> do {
-      for (let c of node.value) {
-        appendCode(out, c, false);
-      }
-    }
+    is CodePoints -> appendCodes(out, node.value, false);
     is CodeRange -> do {
       out.append("[");
-      appendCode(out, node.min, true);
-      out.append("-");
-      appendCode(out, node.max, true);
+      let ok = appendRange(out, node);
       out.append("]");
+      ok
     }
     is CodeSet -> formatSet(out, node);
     is Or -> do {
@@ -123,16 +150,24 @@ let formatTo(out: StringBuilder, node: RegexNode): Void throws Bubble {
       for (let item of node.items) {
         out.append(separator);
         separator = "|";
-        formatTo(out, item);
+        if (!formatTo(out, item)) {
+          return false;
+        }
       }
+      true
     }
     is Sequence -> do {
       for (let item of node.items) {
-        formatGrouped(out, item, item is Or);
+        if (!formatGrouped(out, item, item is Or)) {
+          return false;
+        }
       }
+      true
     }
     is Repeat -> do {
-      formatGrouped(out, node.item, needsGroupToRepeat(node.item));
+      if (!formatGrouped(out, node.item, needsGroupToRepeat(node.item))) {
+        return false;
+      }
       let min = node.min;
       let max = node.max;
       if (max == null) {
@@ -147,13 +182,17 @@ let formatTo(out: StringBuilder, node: RegexNode): Void throws Bubble {
       if (node.reluctant) {
         out.append("?");
       }
+      true
     }
     is Capture -> do {
       out.append("(?${node.name}=");
-      formatTo(out, node.item);
+      if (!formatTo(out, node.item)) {
+        return false;
+      }
       out.append(")");
+      true
     }
-    is Special -> out.append(specialText(node));
-    else -> bubble();
+    is Special -> appendText(out, specialText(node));
+    else -> false;
   }
 }

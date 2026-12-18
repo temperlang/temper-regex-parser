@@ -1,0 +1,52 @@
+// Helpers for tests of what valid patterns do, which fail the test if the
+// pattern doesn't parse or match, and for tests of errors.
+
+let mustParse(src: String): RegexNode { parse(src) orelse panic() }
+
+let mustParseWith(src: String, slots: Mapped<String, RegexNode>): RegexNode {
+  parseWith(src, slots) orelse panic()
+}
+
+let mustCompile(src: String): Regex { compile(src) orelse panic() }
+
+let mustCompileWith(src: String, slots: Mapped<String, RegexNode>): Regex {
+  compileWith(src, slots) orelse panic()
+}
+
+let mustParseIRegexp(src: String): RegexNode {
+  parseIRegexp(src) orelse panic()
+}
+
+// The first match of a regex in text.
+let firstMatch(regex: Regex, text: String): Match {
+  regex.find(text) ?? panic()
+}
+
+// The text of a match's group, which must be there.
+let groupText(match: Match, name: String): String {
+  (match.groups[name] orelse panic()).value
+}
+
+let parses(src: String): Boolean {
+  do {
+    parse(src);
+    true
+  } orelse false
+}
+
+let parsesWith(src: String, slots: Mapped<String, RegexNode>): Boolean {
+  do {
+    parseWith(src, slots);
+    true
+  } orelse false
+}
+
+// The error's message for a pattern that doesn't parse, or "ok".
+let problemOf(src: String): String {
+  do {
+    parse(src);
+    "ok"
+  } catch (e) {
+    e.message
+  }
+}

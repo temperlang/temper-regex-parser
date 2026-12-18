@@ -1,12 +1,23 @@
 // The I-Regexp dialect (RFC 9485), the interoperable subset of regexes that
 // JSONPath's match() and search() use.
 
-/** Where and why a pattern doesn't parse. */
+/** The root of this library's errors. */
+export sealed interface RegexError extends Error {}
+
+/**
+ * Where and why a pattern doesn't parse, in either dialect. Its message
+ * gives both, as `at position 2: unmatched ')'`.
+ */
 export class RegexSyntaxError(
   /** Code points before the problem. */
   public offset: Int,
-  public message: String,
-) {}
+  /** What's wrong, as `unmatched ')'`. */
+  public reason: String,
+) extends RegexError {
+  public get message(): String {
+    "at position ${offset}: ${reason}"
+  }
+}
 
 // The largest count in {n}, {n,}, or {n,m}, and the most code points and
 // classes a pattern may hold once its repeats are expanded, as some backends
@@ -57,17 +68,14 @@ let isIRegexpCategory(name: String): Boolean {
   }
 }
 
+// Parses I-Regexps, throwing a RegexSyntaxError at the first error.
 class IRegexpParser(public chars: String) {
   public var pos: StringIndex = String.begin;
-  public var error: RegexSyntaxError? = null;
   private var depth: Int = 0;
 
-  // Records the problem at index and bubbles. Where a value is expected,
-  // follow it with bubble() anyway, since the type checker can't tell this
-  // never returns.
-  private fail(at: StringIndex, message: String): Void throws Bubble {
-    error = new RegexSyntaxError(chars.countBetween(String.begin, at), message);
-    bubble()
+  // The error at index, for `throw fail(...)`.
+  private fail(at: StringIndex, message: String): RegexSyntaxError {
+    new RegexSyntaxError(chars.countBetween(String.begin, at), message)
   }
 
   private isDone(): Boolean {
@@ -76,7 +84,7 @@ class IRegexpParser(public chars: String) {
 
   // Only call this when !isDone().
   private peek(): Char {
-    chars[pos] orelse panic()
+    chars[pos]
   }
 
   private read(): Char {
@@ -94,22 +102,22 @@ class IRegexpParser(public chars: String) {
     }
   }
 
-  public readAll(): RegexNode throws Bubble {
-    let result = readBranches();
+  public readAll(): RegexNode throws RegexSyntaxError {
+    let result = try readBranches();
     if (!isDone()) {
-      fail(pos, "unmatched ')'");
+      throw fail(pos, "unmatched ')'");
     }
     if (expandedSize(result) > maxIRegexpSize) {
-      fail(String.begin, "patterns that expand to more than ${maxIRegexpSize} code points and classes are not supported");
+      throw fail(String.begin, "patterns that expand to more than ${maxIRegexpSize} code points and classes are not supported");
     }
     result
   }
 
   // i-regexp = branch *( "|" branch )
-  private readBranches(): RegexNode throws Bubble {
+  private readBranches(): RegexNode throws RegexSyntaxError {
     let branches = new ListBuilder<RegexNode>();
     while (true) {
-      let branch = readBranch();
+      let branch = try readBranch();
       when (branch) {
         // A group like (a|b) in (a|b)|c needs no nesting.
         is Or -> branches.addAll(branch.items);
@@ -127,7 +135,7 @@ class IRegexpParser(public chars: String) {
   }
 
   // branch = *piece, and piece = atom [ quantifier ]
-  private readBranch(): RegexNode throws Bubble {
+  private readBranch(): RegexNode throws RegexSyntaxError {
     let items = new ListBuilder<RegexNode>();
     // Adjacent code points merge into one CodePoints.
     let text = new StringBuilder();
@@ -147,7 +155,7 @@ class IRegexpParser(public chars: String) {
       }
     }
     while (!isDone() && peek() != char"|" && peek() != char")") {
-      let piece = readQuantifier(readAtom());
+      let piece = try readQuantifier(try readAtom());
       when (piece) {
         // A group like (b.) in a(b.)c needs no nesting.
         is Sequence -> do {
@@ -168,52 +176,40 @@ class IRegexpParser(public chars: String) {
   }
 
   // atom = NormalChar / charClass / ( "(" i-regexp ")" )
-  private readAtom(): RegexNode throws Bubble {
+  private readAtom(): RegexNode throws RegexSyntaxError {
     let start = pos;
     let c = read();
     when (c) {
       char"(" -> do {
         // Groups don't capture in I-Regexp.
         if (depth == maxIRegexpDepth) {
-          fail(start, "groups nested more than ${maxIRegexpDepth} deep are not supported");
+          throw fail(start, "groups nested more than ${maxIRegexpDepth} deep are not supported");
         }
         depth += 1;
-        let group = readBranches();
+        let group = try readBranches();
         depth -= 1;
         if (!matchChar(char")")) {
-          fail(pos, "missing ')'");
+          throw fail(pos, "missing ')'");
         }
         group
       }
-      char"[" -> readClass(start);
+      char"[" -> try readClass(start);
       char"." -> iRegexpDot;
-      char"\\" -> readEscape(start);
-      char"*", char"+", char"?" -> do {
-        fail(start, "nothing to repeat before '${String.fromCodePoint(c)}'");
-        bubble()
-      }
-      char"{" -> do {
-        fail(start, "nothing to repeat before '{'; write '\\{' for a literal '{'");
-        bubble()
-      }
-      char"]", char"}" -> do {
-        fail(start, "'${String.fromCodePoint(c)}' must be escaped as '\\${String.fromCodePoint(c)}'");
-        bubble()
-      }
-      else -> codeOf(start, c);
+      char"\\" -> try readEscape(start);
+      char"*", char"+", char"?" -> throw fail(start, "nothing to repeat before '${charText(c)}'");
+      char"{" -> throw fail(start, "nothing to repeat before '{'; write '\\{' for a literal '{'");
+      char"]", char"}" -> throw fail(start, "'${charText(c)}' must be escaped as '\\${charText(c)}'");
+      else -> try codeOf(start, c);
     }
   }
 
   // A code point as a node, unless it's a surrogate, which no I-Regexp holds.
-  private codeOf(start: StringIndex, c: Char): CodePoints throws Bubble {
-    new CodePoints(String.fromCodePoint(c) orelse do {
-      fail(start, "invalid code point ${c.toString(16)}");
-      bubble()
-    })
+  private codeOf(start: StringIndex, c: Char): CodePoints throws RegexSyntaxError {
+    new CodePoints(String.fromCodePoint(c) orelse throw fail(start, "invalid code point ${c.toString(16)}"))
   }
 
   // quantifier = ( "*" / "+" / "?" ) / range-quantifier
-  private readQuantifier(atom: RegexNode): RegexNode throws Bubble {
+  private readQuantifier(atom: RegexNode): RegexNode throws RegexSyntaxError {
     let start = pos;
     if (matchChar(char"*")) {
       new Repeat(atom, 0, null)
@@ -223,17 +219,17 @@ class IRegexpParser(public chars: String) {
       new Repeat(atom, 0, 1)
     } else if (matchChar(char"{")) {
       // range-quantifier = "{" QuantExact [ "," [ QuantExact ] ] "}"
-      let min = readCount(start);
+      let min = try readCount(start);
       let max: Int? = if (matchChar(char",")) {
-        if (!isDone() && isAsciiDigit(peek())) { readCount(start) } else { null }
+        if (!isDone() && isAsciiDigit(peek())) { try readCount(start) } else { null }
       } else {
         min
       };
       if (!matchChar(char"}")) {
-        fail(start, "invalid quantifier; write '\\{' for a literal '{'");
+        throw fail(start, "invalid quantifier; write '\\{' for a literal '{'");
       }
       if (max != null && min > max) {
-        fail(start, "quantifier {${min},${max}} has min greater than max");
+        throw fail(start, "quantifier {${min},${max}} has min greater than max");
       }
       new Repeat(atom, min, max)
     } else {
@@ -242,9 +238,9 @@ class IRegexpParser(public chars: String) {
   }
 
   // QuantExact = 1*%x30-39
-  private readCount(start: StringIndex): Int throws Bubble {
+  private readCount(start: StringIndex): Int throws RegexSyntaxError {
     if (isDone() || !isAsciiDigit(peek())) {
-      fail(start, "invalid quantifier; write '\\{' for a literal '{'");
+      throw fail(start, "invalid quantifier; write '\\{' for a literal '{'");
     }
     var count = 0;
     while (!isDone() && isAsciiDigit(peek())) {
@@ -256,25 +252,25 @@ class IRegexpParser(public chars: String) {
       }
     }
     if (count > maxIRegexpSize) {
-      fail(start, "repeat counts above ${maxIRegexpSize} are not supported");
+      throw fail(start, "repeat counts above ${maxIRegexpSize} are not supported");
     }
     count
   }
 
   // After a backslash outside a class: SingleCharEsc or charClassEsc.
-  private readEscape(start: StringIndex): RegexNode throws Bubble {
+  private readEscape(start: StringIndex): RegexNode throws RegexSyntaxError {
     if (isDone()) {
-      fail(start, "trailing '\\'");
+      throw fail(start, "trailing '\\'");
     }
     if (peek() == char"p" || peek() == char"P") {
-      readCategory(start);
+      throw readCategory(start);
     }
-    codeOf(start, readSingleCharEscape(start))
+    try codeOf(start, try readSingleCharEscape(start))
   }
 
   // SingleCharEsc = "\" ( %x28-2B / "-" / "." / "?" / %x5B-5E / %s"n" /
   // %s"r" / %s"t" / %x7B-7D ), after the backslash.
-  private readSingleCharEscape(start: StringIndex): Char throws Bubble {
+  private readSingleCharEscape(start: StringIndex): Char throws RegexSyntaxError {
     let c = read();
     when (c) {
       char"n" -> char"\n";
@@ -282,18 +278,14 @@ class IRegexpParser(public chars: String) {
       char"t" -> char"\t";
       char"(", char")", char"*", char"+", char"-", char".", char"?",
       char"[", char"\\", char"]", char"^", char"{", char"|", char"}" -> c;
-      else -> do {
-        let text = String.fromCodePoint(c) orelse "?";
-        fail(start, "\\${text} is not an I-Regexp escape");
-        bubble()
-      }
+      else -> throw fail(start, "\\${charText(c)} is not an I-Regexp escape");
     }
   }
 
   // catEsc = %s"\p{" charProp "}", and complEsc = %s"\P{" charProp "}", after
-  // the backslash. Valid ones still fail, since std/regex has no Unicode
-  // categories yet.
-  private readCategory(start: StringIndex): Void throws Bubble {
+  // the backslash, as the error to throw: valid ones too, since std/regex has
+  // no Unicode categories yet.
+  private readCategory(start: StringIndex): RegexSyntaxError {
     let letter = read();
     let name = new StringBuilder();
     if (matchChar(char"{")) {
@@ -301,15 +293,15 @@ class IRegexpParser(public chars: String) {
         name.appendCodePoint(read()) orelse panic();
       }
       if (matchChar(char"}") && isIRegexpCategory(name.toString())) {
-        fail(start, "\\${String.fromCodePoint(letter)}{${name.toString()}} is not supported yet");
+        return fail(start, "\\${charText(letter)}{${name.toString()}} is not supported yet");
       }
     }
-    fail(start, "unknown category in \\${String.fromCodePoint(letter)}{...}");
+    fail(start, "unknown category in \\${charText(letter)}{...}")
   }
 
   // charClassExpr = "[" [ "^" ] ( "-" / CCE1 ) *CCE1 [ "-" ] "]", after the
   // opening bracket.
-  private readClass(start: StringIndex): RegexNode throws Bubble {
+  private readClass(start: StringIndex): RegexNode throws RegexSyntaxError {
     let negated = matchChar(char"^");
     // Single code points gather into one CodePoints, ranges go alongside.
     let singles = new StringBuilder();
@@ -317,19 +309,19 @@ class IRegexpParser(public chars: String) {
     var first = true;
     while (true) {
       if (isDone()) {
-        fail(pos, "missing ']'");
+        throw fail(pos, "missing ']'");
       }
       let itemStart = pos;
       if (matchChar(char"]")) {
         if (first) {
-          fail(start, "empty character class");
+          throw fail(start, "empty character class");
         }
         break;
       }
       if (matchChar(char"-")) {
         // A dash first or last is literal.
         if (!first && !matchChar(char"]")) {
-          fail(itemStart, "'-' must be escaped, or first or last in a character class");
+          throw fail(itemStart, "'-' must be escaped, or first or last in a character class");
         }
         singles.append("-");
         if (!first) {
@@ -340,15 +332,15 @@ class IRegexpParser(public chars: String) {
       }
       first = false;
       // CCE1 = ( CCchar [ "-" CCchar ] ) / charClassEsc
-      let low = readClassChar();
+      let low = try readClassChar();
       if (isDone() || peek() != char"-" || atDashEnd()) {
         singles.appendCodePoint(low) orelse panic();
         continue;
       }
       pos = chars.next(pos);
-      let high = readClassChar();
+      let high = try readClassChar();
       if (low > high) {
-        fail(itemStart, "character class range ${String.fromCodePoint(low) orelse "?"}-${String.fromCodePoint(high) orelse "?"} is out of order");
+        throw fail(itemStart, "character class range ${charText(low)}-${charText(high)} is out of order");
       }
       items.add(new CodeRange(low, high));
     }
@@ -373,32 +365,27 @@ class IRegexpParser(public chars: String) {
 
   // CCchar = ( %x00-2C / %x2E-5A / %x5E-D7FF / %xE000-10FFFF ) / SingleCharEsc,
   // or a category escape, which fails.
-  private readClassChar(): Char throws Bubble {
+  private readClassChar(): Char throws RegexSyntaxError {
     let start = pos;
     if (isDone()) {
-      fail(pos, "missing ']'");
+      throw fail(pos, "missing ']'");
     }
     let c = read();
     when (c) {
       char"\\" -> do {
         if (isDone()) {
-          fail(pos, "missing ']'");
+          throw fail(pos, "missing ']'");
         }
         if (peek() == char"p" || peek() == char"P") {
-          readCategory(start);
+          throw readCategory(start);
         }
-        readSingleCharEscape(start)
+        try readSingleCharEscape(start)
       }
-      char"[" -> do {
-        fail(start, "'[' must be escaped as '\\[' in a character class");
-        bubble()
-      }
-      char"-" -> do {
-        fail(start, "'-' must be escaped, or first or last in a character class");
-        bubble()
-      }
+      char"[" -> throw fail(start, "'[' must be escaped as '\\[' in a character class");
+      char"-" -> throw fail(start, "'-' must be escaped, or first or last in a character class");
       else -> do {
-        codeOf(start, c);
+        // Checks that it's a code point.
+        try codeOf(start, c);
         c
       }
     }

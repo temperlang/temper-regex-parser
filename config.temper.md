@@ -11,14 +11,6 @@
     export let license = "Apache-2.0";
     export let repository = "https://github.com/temperlang/temper-regex-parser";
 
-## Imports
-
-We keep tests in a separate module right now, and we don't import tests from
-prod code, so import both explicitly from config.
-
-    import(".");
-    import("./tests");
-
 ## Backend Config
 
 ### Java

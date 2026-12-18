@@ -1,22 +1,23 @@
 // Tests for the I-Regexp (RFC 9485) dialect.
 
 // JSONPath's match(): the pattern matches all of the text.
-let matchesAll(pattern: String, text: String): Boolean throws Bubble {
-  entire(parseIRegexp(pattern)).compiled().found(text)
+let matchesAll(pattern: String, text: String): Boolean {
+  entire(parseIRegexp(pattern) orelse panic()).compiled().found(text)
 }
 
 // JSONPath's search(): the pattern matches some of the text.
-let matchesSome(pattern: String, text: String): Boolean throws Bubble {
-  compileIRegexp(pattern).found(text)
+let matchesSome(pattern: String, text: String): Boolean {
+  let regex = compileIRegexp(pattern) orelse panic();
+  regex.found(text)
 }
 
-// The error for an invalid pattern as "offset: message", or "ok".
+// The error for an invalid pattern as "offset: reason", or "ok".
 let iRegexpProblem(pattern: String): String {
-  let error = parseIRegexpError(pattern);
-  if (error == null) {
+  do {
+    parseIRegexp(pattern);
     "ok"
-  } else {
-    "${error.offset}: ${error.message}"
+  } catch (e) {
+    "${e.offset}: ${e.reason}"
   }
 }
 
@@ -29,7 +30,10 @@ let repeated(text: String, count: Int): String {
 }
 
 let isIRegexp(pattern: String): Boolean {
-  parseIRegexpError(pattern) == null && hasResult { parseIRegexp(pattern); }
+  do {
+    parseIRegexp(pattern);
+    true
+  } orelse false
 }
 
 test("I-Regexp examples") {
@@ -42,17 +46,17 @@ test("I-Regexp examples") {
 }
 
 test("I-Regexp trees") {
-  assert((parseIRegexp("abc") as CodePoints).value == "abc");
-  assert((parseIRegexp("a[b]c") as CodePoints).value == "abc");
-  let seq = parseIRegexp("a.b") as Sequence;
+  assert((mustParseIRegexp("abc") as CodePoints).value == "abc");
+  assert((mustParseIRegexp("a[b]c") as CodePoints).value == "abc");
+  let seq = mustParseIRegexp("a.b") as Sequence;
   assert(seq.items.length == 3);
   let dot = seq.items[1] as CodeSet;
   assert(dot.negated);
   assert((dot.items[0] as CodePoints).value == "\n\r");
   // Groups don't capture, and don't nest the same kind.
-  assert((parseIRegexp("(ab)c") as CodePoints).value == "abc");
-  assert((parseIRegexp("(a|b)|c") as Or).items.length == 3);
-  let repeat = parseIRegexp("(ab){2,3}") as Repeat;
+  assert((mustParseIRegexp("(ab)c") as CodePoints).value == "abc");
+  assert((mustParseIRegexp("(a|b)|c") as Or).items.length == 3);
+  let repeat = mustParseIRegexp("(ab){2,3}") as Repeat;
   assert(repeat.min == 2 && repeat.max == 3 && !repeat.reluctant);
   assert((repeat.item as CodePoints).value == "ab");
 }
@@ -65,25 +69,25 @@ test("I-Regexp trees") {
 // in "a"; and on Python, Java, and C#,
 // entire() also matches before a final "\n".
 test("I-Regexp trees that some backends match wrongly") {
-  let dots = parseIRegexp("..") as Sequence;
+  let dots = mustParseIRegexp("..") as Sequence;
   assert(dots.items.length == 2 && dots.items[0] is CodeSet && dots.items[1] is CodeSet);
-  let range = (parseIRegexp(raw"[\--/]") as CodeSet).items[0] as CodeRange;
+  let range = (mustParseIRegexp(raw"[\--/]") as CodeSet).items[0] as CodeRange;
   assert(range.min == char"-" && range.max == char"/");
-  assert(((parseIRegexp(".*bc$") as Sequence).items[1] as CodePoints).value == "bc$");
-  assert((parseIRegexp("") as Sequence).items.isEmpty);
-  assert(((parseIRegexp("a|") as Or).items[1] as Sequence).items.isEmpty);
-  assert((parseIRegexp("()") as Sequence).items.isEmpty);
-  assert(((parseIRegexp("()*") as Repeat).item as Sequence).items.isEmpty);
-  let star = parseIRegexp("a*") as Repeat;
+  assert(((mustParseIRegexp(".*bc$") as Sequence).items[1] as CodePoints).value == "bc$");
+  assert((mustParseIRegexp("") as Sequence).items.isEmpty);
+  assert(((mustParseIRegexp("a|") as Or).items[1] as Sequence).items.isEmpty);
+  assert((mustParseIRegexp("()") as Sequence).items.isEmpty);
+  assert(((mustParseIRegexp("()*") as Repeat).item as Sequence).items.isEmpty);
+  let star = mustParseIRegexp("a*") as Repeat;
   assert(star.min == 0 && star.max == null);
-  let optional = (parseIRegexp("ab?c") as Sequence).items[1] as Repeat;
+  let optional = (mustParseIRegexp("ab?c") as Sequence).items[1] as Repeat;
   assert(optional.min == 0 && optional.max == 1);
-  let none = (parseIRegexp("a{0,0}b") as Sequence).items[0] as Repeat;
+  let none = (mustParseIRegexp("a{0,0}b") as Sequence).items[0] as Repeat;
   assert(none.min == 0 && none.max == 0);
-  let big = parseIRegexp("(.{100}){10}") as Repeat;
+  let big = mustParseIRegexp("(.{100}){10}") as Repeat;
   assert(big.min == 10 && (big.item as Repeat).max == 100);
-  assert(parseIRegexp("a{1000}") is Repeat);
-  assert(parseIRegexp("(a|)+") is Repeat);
+  assert(mustParseIRegexp("a{1000}") is Repeat);
+  assert(mustParseIRegexp("(a|)+") is Repeat);
 }
 
 test("I-Regexp dot") {
@@ -284,9 +288,14 @@ test("I-Regexp error positions") {
   assert(iRegexpProblem(raw"\p{L") == "0: unknown category in \\p{...}");
 }
 
-test("I-Regexp parse bubbles where parseIRegexpError reports") { test =>
-  assertBubble(test) { parseIRegexp("a{2,1}"); }
-  assertBubble(test) { compileIRegexp(raw"\p{L}"); }
+test("I-Regexp compiling throws as parsing does") {
+  let reason = do {
+    compileIRegexp(raw"\p{L}");
+    "none"
+  } catch (e) {
+    e.reason
+  };
+  assert(reason == raw"\p{L} is not supported yet");
 }
 
 

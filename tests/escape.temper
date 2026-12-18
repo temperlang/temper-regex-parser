@@ -1,204 +1,204 @@
 test("escaped dot") {
-  let regex = compile(raw"\.\w+");
+  let regex = mustCompile(raw"\.\w+");
   let expected = ".net";
-  let id = regex.find("the ${expected} runtime").full.value;
+  let id = firstMatch(regex, "the ${expected} runtime").full.value;
   assert(id == expected);
 }
 
 test("escaped parens") {
-  let regex = compile(raw"\(?\d\d\d\)? (?mid=867) (?last=5309)");
+  let regex = mustCompile(raw"\(?\d\d\d\)? (?mid=867) (?last=5309)");
   let expected = "(570) 867 5309";
-  let id = regex.find("the numbers 867 5309 are not actually used in any phone number due a *certain* song, like ${expected}").full.value;
+  let id = firstMatch(regex, "the numbers 867 5309 are not actually used in any phone number due a *certain* song, like ${expected}").full.value;
   assert(id == expected);
 }
 
 test("escaped repeat") {
-  assert(compile(raw"\?\*\+").found("?*+"));
+  assert(mustCompile(raw"\?\*\+").found("?*+"));
 }
 
 test("escaped square brace") {
-  let regex = compile(raw"\[[yn]\]");
+  let regex = mustCompile(raw"\[[yn]\]");
   do {
     let expected = "[y]";
-    let id = regex.find("continue (y/n): ${expected}").full.value;
+    let id = firstMatch(regex, "continue (y/n): ${expected}").full.value;
     assert(id == expected);
   }
   do {
     let expected = "[n]";
-    let id = regex.find("use empty password: ${expected}").full.value;
+    let id = firstMatch(regex, "use empty password: ${expected}").full.value;
     assert(id == expected);
   }
 }
 
 test("escape dash in square") {
-  compile(raw"[a\-c]").find("-") orelse assert(false) { "inside" };
-  compile(raw"[a-]").find("-") orelse assert(false) { "trailing" };
-  compile(raw"[-c]").find("-") orelse assert(false) { "leading" };
+  assert(mustCompile(raw"[a\-c]").found("-")) { "inside" };
+  assert(mustCompile(raw"[a-]").found("-")) { "trailing" };
+  assert(mustCompile(raw"[-c]").found("-")) { "leading" };
 }
 
 test("escaped curly braces") {
-  let regex = compile(raw":\}");
+  let regex = mustCompile(raw":\}");
   let expected = ":}";
-  let id = regex.find("when i write temper i feel like smiling ${expected}").full.value;
+  let id = firstMatch(regex, "when i write temper i feel like smiling ${expected}").full.value;
   assert(id == expected);
 }
 
 test("escaped backslash") {
-  let regex = compile("\\\\");
+  let regex = mustCompile("\\\\");
   let expected = "\\";
-  let id = regex.find("playing dominoes... ||||${expected}").full.value;
+  let id = firstMatch(regex, "playing dominoes... ||||${expected}").full.value;
   assert(id == expected);
 }
 
 test("escaped whitespace") {
   // The idea here is that escapes in raw form need to match actual whitespace.
-  let regex = compile(raw"\r\n\t[\r\n\t]");
+  let regex = mustCompile(raw"\r\n\t[\r\n\t]");
   let expected = "\r\n\t\t";
-  let id = regex.find("something${expected}something").full.value;
+  let id = firstMatch(regex, "something${expected}something").full.value;
   assert(id == expected);
 }
 
 test("unicode escape 4 digit") {
   // \u0041 is 'A'
-  let regex = compile(raw"\u0041+");
+  let regex = mustCompile(raw"\u0041+");
   assert(regex.found("AAA"));
   assert(!regex.found("bbb"));
-  let id = regex.find("hello AAA world").full.value;
+  let id = firstMatch(regex, "hello AAA world").full.value;
   assert(id == "AAA");
 }
 
 test("unicode escape braced") {
   // \u{41} is 'A'
-  let regex = compile(raw"\u{41}+");
+  let regex = mustCompile(raw"\u{41}+");
   assert(regex.found("AAA"));
   assert(!regex.found("bbb"));
-  let id = regex.find("hello AAA world").full.value;
+  let id = firstMatch(regex, "hello AAA world").full.value;
   assert(id == "AAA");
 }
 
 test("unicode escape braced multidigit") {
   // \u{1F600} is the grinning face emoji
-  let regex = compile(raw"\u{1F600}");
-  let text = String.fromCodePoint(0x1F600);
+  let regex = mustCompile(raw"\u{1F600}");
+  let text = "\u{1F600}";
   assert(regex.found(text));
 }
 
 test("unicode escape in char class") {
   // \u0041 is 'A', \u005A is 'Z'
-  let regex = compile(raw"[\u0041-\u005A]+");
+  let regex = mustCompile(raw"[\u0041-\u005A]+");
   assert(regex.found("HELLO"));
   assert(!regex.found("hello"));
-  let id = regex.find("abc HELLO def").full.value;
+  let id = firstMatch(regex, "abc HELLO def").full.value;
   assert(id == "HELLO");
 }
 
 test("unicode escape mixed") {
   // Mix unicode escapes with regular characters
-  let regex = compile(raw"\u0048ello");
+  let regex = mustCompile(raw"\u0048ello");
   assert(regex.found("Hello"));
   assert(!regex.found("hello"));
 }
 
 test("unicode escape surrogate pair") {
   // U+1F600, the grinning face emoji, written as its UTF-16 surrogate pair
-  let regex = compile("\\u${"D83D"}\\u${"DE00"}");
-  assert(regex.found(String.fromCodePoint(0x1F600)));
+  let regex = mustCompile("\\u${"D83D"}\\u${"DE00"}");
+  assert(regex.found("\u{1F600}"));
 }
 
 test("escaped punctuation") {
-  assert(compile(raw"\&\~\#\,\:\=\!\<\>\'\`").found("&~#,:=!<>'`"));
+  assert(mustCompile(raw"\&\~\#\,\:\=\!\<\>\'\`").found("&~#,:=!<>'`"));
 }
 
 test("anchor escapes") {
-  let regex = compile(raw"\A\d\z");
+  let regex = mustCompile(raw"\A\d\z");
   assert(regex.found("5"));
   assert(!regex.found("55"));
 }
 
 test("control escapes") {
-  assert(compile(raw"\e").found(String.fromCodePoint(0x1B)));
-  assert(compile(raw"\cJ").found("\n"));
-  assert(compile(raw"\cj").found("\n"));
+  assert(mustCompile(raw"\e").found("\u{1B}"));
+  assert(mustCompile(raw"\cJ").found("\n"));
+  assert(mustCompile(raw"\cj").found("\n"));
 }
 
-test("bad control escape") { test =>
-  assertBubble(test) { compile(raw"\c1"); }
-  assertBubble(test) { compile(raw"\c"); }
+test("bad control escape") {
+  assert(!parses(raw"\c1"));
+  assert(!parses(raw"\c"));
 }
 
-test("anchor escapes not allowed in class") { test =>
-  assertBubble(test) { compile(raw"[\A]"); }
-  assertBubble(test) { compile(raw"[\z]"); }
+test("anchor escapes not allowed in class") {
+  assert(!parses(raw"[\A]"));
+  assert(!parses(raw"[\z]"));
 }
 
 test("escaped space") {
-  assert(compile(raw"a\ b").found("a b"));
+  assert(mustCompile(raw"a\ b").found("a b"));
 }
 
 test("hex escape") {
   // \x41 is 'A'
-  let regex = compile(raw"\x41+");
+  let regex = mustCompile(raw"\x41+");
   assert(regex.found("AAA"));
   assert(!regex.found("bbb"));
-  let id = regex.find("hello AAA world").full.value;
+  let id = firstMatch(regex, "hello AAA world").full.value;
   assert(id == "AAA");
 }
 
 test("null escape") {
   // \0 is null character (U+0000)
-  let regex = compile(raw"\0");
-  let text = String.fromCodePoint(0);
+  let regex = mustCompile(raw"\0");
+  let text = "\u{0}";
   assert(regex.found(text));
 }
 
 test("bell escape") {
   // \a is bell (U+0007)
-  let regex = compile(raw"\a");
-  let text = String.fromCodePoint(7);
+  let regex = mustCompile(raw"\a");
+  let text = "\u{7}";
   assert(regex.found(text));
 }
 
 test("form feed escape") {
   // \f is form feed (U+000C)
-  let regex = compile(raw"\f");
-  let text = String.fromCodePoint(12);
+  let regex = mustCompile(raw"\f");
+  let text = "\u{C}";
   assert(regex.found(text));
 }
 
 test("vertical tab escape") {
   // \v is vertical tab (U+000B)
-  let regex = compile(raw"\v");
-  let text = String.fromCodePoint(11);
+  let regex = mustCompile(raw"\v");
+  let text = "\u{B}";
   assert(regex.found(text));
 }
 
 test("escaped forward slash") {
-  let regex = compile(raw"https:\/\/");
+  let regex = mustCompile(raw"https:\/\/");
   assert(regex.found("https://example.com"));
 }
 
 test("negated shorthand classes") {
   // \D matches non-digits
-  let r1 = compile(raw"\D+");
+  let r1 = mustCompile(raw"\D+");
   assert(r1.found("abc"));
   assert(!r1.found("123"));
-  assert(r1.find("123abc456").full.value == "abc");
+  assert(firstMatch(r1, "123abc456").full.value == "abc");
 
   // \W matches non-word characters
-  let r2 = compile(raw"\W+");
+  let r2 = mustCompile(raw"\W+");
   assert(r2.found("!@#"));
   assert(!r2.found("abc"));
 
   // \S matches non-whitespace
-  let r3 = compile(raw"\S+");
+  let r3 = mustCompile(raw"\S+");
   assert(r3.found("hello"));
   assert(!r3.found("   "));
-  assert(r3.find("  hello  ").full.value == "hello");
+  assert(firstMatch(r3, "  hello  ").full.value == "hello");
 }
 
 test("backspace in character class") {
   // [\b] inside a character class means backspace (U+0008), not word boundary
-  let regex = compile(raw"[\b]");
-  let text = String.fromCodePoint(8);
+  let regex = mustCompile(raw"[\b]");
+  let text = "\u{8}";
   assert(regex.found(text));
 }

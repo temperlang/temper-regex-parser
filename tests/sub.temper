@@ -1,10 +1,10 @@
 test("sub") {
-  let regex = compileWith(
+  let regex = mustCompileWith(
     "(?first=(?$Word)) (?last=(?$Word))",
-    new Map([ new Pair("Word", parse("\\b\\w+\\b")) ]),
+    new Map([ new Pair("Word", mustParse("\\b\\w+\\b")) ]),
   );
-  let found = regex.find("Shaw Summa");
+  let found = firstMatch(regex, "Shaw Summa");
   assert(found.full.value == "Shaw Summa");
-  assert(found.groups["first"].value == "Shaw");
-  assert(found.groups["last"].value == "Summa");
+  assert(groupText(found, "first") == "Shaw");
+  assert(groupText(found, "last") == "Summa");
 }
