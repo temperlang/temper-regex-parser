@@ -267,6 +267,18 @@ test("RE2 repeats") {
   assert(re2Whole("(?:ab){2}?", "abab"));
   assert(isRe2("a{1000}"));
   assert(isRe2("(a{10}){100}"));
+  // Counts with a leading zero or more than nine digits aren't repeats in
+  // RE2, so the braces are literal.
+  assert(re2Whole("a{01}", "a{01}"));
+  assert(re2Whole("a{1,02}", "a{1,02}"));
+  assert(re2Whole("a{1000000000}", "a{1000000000}"));
+  assert(re2Whole("a{0,99999999999999999999}", "a{0,99999999999999999999}"));
+  // A repeat after flags, or after an empty \Q\E, repeats what came before.
+  assert(re2Whole("a(?i)*", "aaa"));
+  assert(re2Whole("ab(?s)*", "abbb"));
+  assert(!re2Whole("ab(?s)*", "abab"));
+  assert(re2Whole(raw"a\Q\E+", "aa"));
+  assert(re2Whole(raw"(?:ab)(?i){2}", "abab"));
 }
 
 test("RE2 classes") {
@@ -285,6 +297,12 @@ test("RE2 classes") {
   assert(re2Whole(raw"[\x{0}-\x{10FFFF}]", "\u{1F600}"));
   assert(re2Whole(raw"[\x{0}-\x{10FFFF}]", "\n"));
   assert(!re2Found(raw"[^\x{0}-\x{10FFFF}]", "a"));
+  // Surrogates are code points to RE2, which no text holds.
+  assert(!re2Found(raw"\x{D800}", "a"));
+  assert(!re2Found(raw"a\x{DFFF}?b", "a"));
+  assert(re2Whole(raw"a\x{DFFF}?b", "ab"));
+  assert(!re2Found(raw"[\x{D800}-\x{DFFF}]", "\u{1F600}"));
+  assert(re2Whole(raw"[^\x{D800}]", "a"));
   assert(re2Whole("[.*+?()|^$]+", ".*+?()|^$"));
 }
 
@@ -293,7 +311,11 @@ test("RE2 valid syntax") {
     "", "a", "|", "a||b", "()", "(())", "((a)|b)*", "[a]", "[^a]", "a*?",
     "a+?", "a??", "a{2}?", "(?i)a", "(?i:a)", "(?-i)a", "(?i-sm)a",
     "(?imsU)a", "(?P<n>a)", "(?<n>a)", "(?P<n>a)(?P<m>b)", "^*",
-    raw"\x{10FFFF}", raw"[\d-z]", raw"\12", "(?m)",
+    raw"\x{10FFFF}", raw"[\d-z]", raw"\12", "(?m)", "(?)a",
+    // Names may repeat, as in RE2.
+    "(?P<n>a)(?<n>b)", "a*(?i)*", "(?:a{1000})*", "(?:a{1000}){1,}",
+    "(?:a{2}){500,}", "((((((x{2}){2}){2}){5}){5}){5})",
+    "((((((((((x{1}){2}){2}){2}){2}){2}){2}){2}){2}){2})",
   ]) {
     assert(isRe2(pattern)) { pattern };
   }
@@ -311,8 +333,17 @@ test("RE2 errors") {
   assert(re2Problem("a*+") == "at position 2: a repeat can't follow another repeat; put the first in (?:...)");
   assert(re2Problem("a{2,1}") == "at position 1: quantifier {2,1} has min greater than max");
   assert(re2Problem("a{1001}") == "at position 1: repeat counts above 1000 are not supported");
-  assert(re2Problem("a{0,99999999999999999999}") == "at position 1: repeat counts above 1000 are not supported");
-  assert(re2Problem("(a{100}){11}") == "at position 0: patterns that expand to more than 1000 code points and classes are not supported");
+  assert(re2Problem("a{999999999}") == "at position 1: repeat counts above 1000 are not supported");
+  assert(re2Problem("(?i)*") == "at position 4: nothing to repeat before '*'");
+  assert(re2Problem(raw"\Q\E*") == "at position 4: nothing to repeat before '*'");
+  assert(re2Problem("a(?i)**") == "at position 6: a repeat can't follow another repeat; put the first in (?:...)");
+  // RE2 limits repeats inside repeats to 1000 copies in all, counting {0}
+  // as one.
+  assert(re2Problem("(a{100}){11}") == "at position 8: repeats inside repeats that make more than 1000 copies are not supported");
+  assert(re2Problem("(((x{7}){11}){13})") == "at position 13: repeats inside repeats that make more than 1000 copies are not supported");
+  assert(re2Problem("((((((((((x{2}){2}){2}){2}){2}){2}){2}){2}){2}){2})") == "at position 47: repeats inside repeats that make more than 1000 copies are not supported");
+  assert(re2Problem("((x{1000}){0}){2}") == "at position 14: repeats inside repeats that make more than 1000 copies are not supported");
+  assert(re2Problem("(?:a{2}){501,}") == "at position 8: repeats inside repeats that make more than 1000 copies are not supported");
   // Groups.
   assert(re2Problem("a)") == "at position 1: unmatched ')'");
   assert(re2Problem("(a") == "at position 2: missing ')'");
@@ -329,7 +360,6 @@ test("RE2 errors") {
   assert(re2Problem("(?-)") == "at position 0: missing flag after '-'");
   assert(re2Problem("(?i-:a)") == "at position 0: missing flag after '-'");
   assert(re2Problem("(?i-m-s)") == "at position 0: only one '-' in flags");
-  assert(re2Problem("(?P<n>a)(?<n>b)") == "at position 8: duplicate group name n");
   assert(re2Problem("(?P<>a)") == "at position 0: invalid group name");
   assert(re2Problem("(?P<a-b>c)") == "at position 0: invalid group name");
   assert(re2Problem("(?P<n") == "at position 0: invalid group name");
@@ -367,7 +397,6 @@ test("RE2 errors") {
   assert(re2Problem(raw"\x{41") == "at position 0: \\x needs two hex digits or {...}");
   assert(re2Problem(raw"\x{}") == "at position 0: \\x needs two hex digits or {...}");
   assert(re2Problem(raw"\x{110000}") == "at position 0: invalid code point 110000");
-  assert(re2Problem(raw"\x{D800}") == "at position 0: invalid code point d800");
   // Unicode classes, until std/regex has them.
   assert(re2Problem(raw"\pL") == "at position 0: \\pL is not supported yet");
   assert(re2Problem(raw"a\p{Greek}") == "at position 1: \\p{Greek} is not supported yet");
@@ -385,6 +414,36 @@ test("RE2 compiling throws as parsing does") {
     e.message
   };
   assert(message == raw"at position 0: \pL is not supported yet");
+}
+
+test("RE2 sizes") {
+  // Text outside repeats doesn't count toward the limit, nor do anchors.
+  assert(isRe2("^[a-z]{1,1000}$"));
+  assert(isRe2("^[a-z]{1,500}[0-9]{1,600}$"));
+  let allowlist = new StringBuilder();
+  allowlist.append("^(?:");
+  for (var i = 0; i < 100; ++i) {
+    if (i > 0) {
+      allowlist.append("|");
+    }
+    allowlist.append(if (i < 10) { "region-00${i}" } else { "region-0${i}" });
+  }
+  allowlist.append(")$");
+  assert(re2Whole(allowlist.toString(), "region-042"));
+  assert(!re2Whole(allowlist.toString(), "region-100"));
+  // Repeats may expand to 10000 code points and classes, where a class with
+  // members past ASCII, as (?i)k or (?s). are, counts as ten.
+  let tenThousand = new StringBuilder();
+  for (var i = 0; i < 10; ++i) {
+    tenThousand.append(raw"(?:\b[a-z]$){0,1000}");
+  }
+  assert(isRe2(tenThousand.toString()));
+  assert(re2Problem("${tenThousand.toString()}a{2}") == "at position 0: patterns whose repeats expand to more than 10000 code points and classes are not supported");
+  assert(isRe2("(?s).{1000}"));
+  assert(isRe2(".{0,500}v{1000}w{1000}x{1000}y{1000}z{1000}"));
+  assert(isRe2("(?i)k{1000}"));
+  assert(re2Problem("(?i)k{1000}a{2}") == "at position 0: patterns whose repeats expand to more than 10000 code points and classes are not supported");
+  assert(re2Problem("(?s).{1000}.{1,2}") == "at position 0: patterns whose repeats expand to more than 10000 code points and classes are not supported");
 }
 
 test("RE2 nesting limit") {

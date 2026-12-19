@@ -46,7 +46,7 @@ This library parses regex pattern syntax and builds structured `RegexNode` objec
 - The escapes `\n`, `\r`, `\t`, and `\` before one of `()*+-.?[\]^{|}`. Others, like `\d` or `\$`, are errors.
 - `^` and `$` are ordinary characters, and braces must be escaped unless they're a quantifier.
 - `\p{...}` and `\P{...}` categories are checked, then rejected as not supported yet.
-- Patterns may expand to at most 1000 code points and classes (so counts are at most 1000), and groups may nest 100 deep, as RFC 9485's security considerations suggest.
+- Counts are at most 1000, a pattern's repeats may expand to at most 10,000 code points and classes, and groups may nest 100 deep, as RFC 9485's security considerations suggest. Text outside repeats doesn't count, and a class with members past ASCII, like `.`, counts as ten, since C++ backends spell those out byte by byte.
 
 ### RE2
 
@@ -54,11 +54,11 @@ This library parses regex pattern syntax and builds structured `RegexNode` objec
 - `.` matches any code point but `\n`, and `\n` too under `(?s)`.
 - `^` and `\A` match at the start of the text, and `$` and `\z` only at its very end, not before a final `\n`. `\b` is an ASCII word boundary.
 - Flags: `(?i)`, `(?s)`, `(?U)` (which swaps `x*` and `x*?`), and `(?m)` where no `^` or `$` follows, combined and cleared as in `(?i-s)`, alone to the end of the group or in `(?i:...)`. `(?i)` folds ASCII letters as RE2 does, so `k` also matches the Kelvin sign (U+212A) and `s` the long s (U+017F).
-- Groups `(...)`, `(?:...)`, `(?P<name>...)`, and `(?<name>...)`. Names must be ASCII letters, digits, or `_`, and unique. No group captures: `matches()` needs no captures.
+- Groups `(...)`, `(?:...)`, `(?P<name>...)`, and `(?<name>...)`. Names must be ASCII letters, digits, or `_`, as in Go's RE2 (C++'s also takes letters past ASCII), and may repeat. No group captures: `matches()` needs no captures.
 - Classes like `[a-z]` and `[^a-z]`, where `]` first and `-` first, last, or after a range are literal, with Perl classes `\d`, `\s` (`[\t\n\f\r ]`), and `\w` and their negations, all ASCII, and POSIX classes like `[[:alpha:]]` and `[[:^alpha:]]`.
-- Repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`, each optionally lazy with `?`. A brace that doesn't start one, as in `a{,3}`, is literal. A repeat can't directly follow another, as in `a**`.
-- Escapes `\a`, `\f`, `\t`, `\n`, `\r`, `\v`, octal like `\012`, `\x41`, `\x{1F600}`, `\` before ASCII punctuation, and `\Q...\E` for literal text.
-- Counts are at most 1000, patterns may expand to at most 1000 code points and classes (which also covers RE2's limit on nested repeats), and groups may nest 100 deep.
+- Repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`, each optionally lazy with `?`. A brace that doesn't start one, as in `a{,3}`, or `a{01}` with its leading zero, is literal. A repeat can't directly follow another, as in `a**`, but after flags it repeats what came before them, as `a(?i)*` does.
+- Escapes `\a`, `\f`, `\t`, `\n`, `\r`, `\v`, octal like `\012`, `\x41`, `\x{1F600}` (surrogates like `\x{D800}` match nothing), `\` before ASCII punctuation, and `\Q...\E` for literal text.
+- Counts are at most 1000, and repeats inside repeats may make at most 1000 copies in all, as in `(a{10}){100}`, as in RE2. A pattern's repeats may expand to at most 10,000 code points and classes, counted as for I-Regexp, so every backend can compile it; RE2's own limit, on its compiled program, is far larger. Groups may nest 100 deep.
 
 These are rejected, with a message that says so, since `std/regex` can't express them the same way on every backend:
 - `^` and `$` under `(?m)`, which would match at lines; `\A` and `\z` still work there.

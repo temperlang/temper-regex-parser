@@ -267,9 +267,15 @@ test("I-Regexp error positions") {
   assert(iRegexpProblem("a{2,1}") == "at position 1: quantifier {2,1} has min greater than max");
   assert(iRegexpProblem("a{1001}") == "at position 1: repeat counts above 1000 are not supported");
   assert(iRegexpProblem("a{0,99999999999999999999}") == "at position 1: repeat counts above 1000 are not supported");
-  assert(iRegexpProblem("(.{100}){11}") == "at position 0: patterns that expand to more than 1000 code points and classes are not supported");
-  assert(iRegexpProblem("ab{999}c") == "at position 0: patterns that expand to more than 1000 code points and classes are not supported");
-  assert(iRegexpProblem("(a|b{999}|c){1,1}") == "at position 0: patterns that expand to more than 1000 code points and classes are not supported");
+  // Repeats may expand to 10000 code points and classes, where a class with
+  // members past ASCII, as the dot is, counts as ten. Text outside repeats
+  // doesn't count.
+  assert(iRegexpProblem("(.{100}){11}") == "at position 0: patterns whose repeats expand to more than 10000 code points and classes are not supported");
+  assert(iRegexpProblem(".{1000}") == "ok");
+  assert(iRegexpProblem("ab{999}c") == "ok");
+  assert(iRegexpProblem("(a|b{999}|c){1,1}") == "ok");
+  assert(iRegexpProblem("[a-z]{1000}([0-9]{1000}){8}x{1000}") == "ok");
+  assert(iRegexpProblem("[a-z]{1000}([0-9]{1000}){8}x{1000}y{2}") == "at position 0: patterns whose repeats expand to more than 10000 code points and classes are not supported");
   assert(iRegexpProblem("(a{1000}){0}") == "ok");
   assert(iRegexpProblem("a{998}b|c") == "ok");
   assert(iRegexpProblem("a{1,x}") == "at position 1: invalid quantifier; write '\\{' for a literal '{'");

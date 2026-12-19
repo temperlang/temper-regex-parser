@@ -4,11 +4,13 @@
 let { ... } = import("std/regex");
 let { ... } = import("../shared");
 
-// The largest count in {n}, {n,}, or {n,m}, and the most code points and
-// classes a pattern may hold once its repeats are expanded, as some backends
-// do. RFC 9485 asks implementations to guard against big patterns: ten times
-// this, C++'s std::regex runs out of states.
-let maxIRegexpSize = 1000;
+// The largest count in {n}, {n,}, or {n,m}.
+let maxIRegexpCount = 1000;
+
+// The most code points and classes a pattern's repeats may expand to, as
+// some backends expand them, so every backend can compile it. RFC 9485 asks
+// implementations to guard against patterns that use too much.
+let maxIRegexpExpanded = 10000;
 
 // How deep groups may nest, so that parsing, and backends, don't run out of
 // stack.
@@ -71,8 +73,8 @@ class IRegexpParser(public chars: String) {
     if (!isDone()) {
       throw fail(pos, "unmatched ')'");
     }
-    if (expandedSize(result, maxIRegexpSize) > maxIRegexpSize) {
-      throw fail(String.begin, "patterns that expand to more than ${maxIRegexpSize} code points and classes are not supported");
+    if (expandedSize(result, maxIRegexpExpanded) > maxIRegexpExpanded) {
+      throw fail(String.begin, "patterns whose repeats expand to more than ${maxIRegexpExpanded} code points and classes are not supported");
     }
     result
   }
@@ -209,14 +211,14 @@ class IRegexpParser(public chars: String) {
     var count = 0;
     while (!isDone() && isAsciiDigit(peek())) {
       // Stop growing past the limit, so the count can't overflow.
-      if (count <= maxIRegexpSize) {
+      if (count <= maxIRegexpCount) {
         count = count * 10 + read() - char"0";
       } else {
         read();
       }
     }
-    if (count > maxIRegexpSize) {
-      throw fail(start, "repeat counts above ${maxIRegexpSize} are not supported");
+    if (count > maxIRegexpCount) {
+      throw fail(start, "repeat counts above ${maxIRegexpCount} are not supported");
     }
     count
   }

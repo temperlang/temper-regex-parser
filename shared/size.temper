@@ -1,24 +1,80 @@
-// How big patterns get, which the dialects limit.
+// How big patterns get once backends expand their repeats, which the
+// dialects limit.
 
 let { ... } = import("std/regex");
 
-// How big a node gets once its repeats are expanded, as some backends do,
-// counting code points and classes, up to just past max.
+// How many code points and classes a node's repeats expand to, up to just
+// past max, since some backends make a copy of what a repeat like x{3} holds
+// for each count. Only what repeats copy counts: text outside them doesn't
+// grow, and anchors take no room. A class with members past ASCII counts as
+// ten, since C++'s std::regex spells those out byte by byte: there, a
+// thousand copies of (?s). take tens of thousands of states.
 export let expandedSize(node: RegexNode, max: Int): Int {
-  let limit = max + 1;
   when (node) {
-    is CodePoints -> node.value.countBetween(String.begin, node.value.end).min(limit);
-    is Sequence -> sumOfSizes(node.items, max);
-    is Or -> sumOfSizes(node.items, max);
-    is Repeat -> (expandedSize(node.item, max) * (node.max ?? node.min).max(1)).min(limit);
+    is Repeat -> do {
+      let copies = node.max ?? node.min;
+      if (copies > 1) {
+        (sizeOf(node.item, max) * copies).min(max + 1)
+      } else {
+        expandedSize(node.item, max)
+      }
+    }
+    is Sequence -> sumOf(node.items, max, false);
+    is Or -> sumOf(node.items, max, false);
+    is Capture -> expandedSize(node.item, max);
+    else -> 0;
+  }
+}
+
+// How many code points and classes a node holds once its repeats are
+// expanded, up to just past max.
+let sizeOf(node: RegexNode, max: Int): Int {
+  when (node) {
+    is CodePoints -> node.value.countBetween(String.begin, node.value.end).min(max + 1);
+    is Repeat -> (sizeOf(node.item, max) * (node.max ?? node.min).max(1)).min(max + 1);
+    is Sequence -> sumOf(node.items, max, true);
+    is Or -> sumOf(node.items, max, true);
+    is Capture -> sizeOf(node.item, max);
+    is CodeSet -> if (node.negated || anyPastAscii(node.items)) { wideClassSize } else { 1 };
+    is CodeRange -> if (node.max >= 0x80) { wideClassSize } else { 1 };
+    is SpecialSet -> 1;
+    // The dialects' other specials are anchors and \b, which match no code
+    // point. They write their own dot as a class.
+    is Special -> 0;
     else -> 1;
   }
 }
 
-let sumOfSizes(items: List<RegexNode>, max: Int): Int {
+// What a class with members past ASCII counts as.
+let wideClassSize = 10;
+
+let anyPastAscii(parts: List<CodePart>): Boolean {
+  for (let part of parts) {
+    when (part) {
+      is CodeRange -> do {
+        if (part.max >= 0x80) {
+          return true;
+        }
+      }
+      is CodePoints -> do {
+        for (let c of part.value) {
+          if (c >= 0x80) {
+            return true;
+          }
+        }
+      }
+      else -> do {}
+    }
+  }
+  false
+}
+
+// The sizes, or the expanded sizes, of items added up, up to just past max.
+let sumOf(items: List<RegexNode>, max: Int, whole: Boolean): Int {
   var size = 0;
   for (let item of items) {
-    size = (size + expandedSize(item, max)).min(max + 1);
+    let itemSize = if (whole) { sizeOf(item, max) } else { expandedSize(item, max) };
+    size = (size + itemSize).min(max + 1);
   }
   size
 }

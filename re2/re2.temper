@@ -5,10 +5,14 @@
 let { ... } = import("std/regex");
 let { ... } = import("../shared");
 
-// The largest count in {n}, {n,}, or {n,m}, as in RE2, and the most code
-// points and classes a pattern may hold once its repeats are expanded, as some
-// backends do. This also covers RE2's own limit on nested repeats.
-let maxRe2Size = 1000;
+// The largest count in {n}, {n,}, or {n,m}, and the most copies repeats
+// inside repeats may make, as in RE2.
+let maxRe2Count = 1000;
+
+// The most code points and classes a pattern's repeats may expand to, as
+// some backends expand them, so every backend can compile it. RE2's own limit
+// is on its compiled program, which this stays well under.
+let maxRe2Expanded = 10000;
 
 // How deep groups may nest, so that parsing, and backends, don't run out of
 // stack.
@@ -178,7 +182,7 @@ let codeParts(ranges: List<Int>): List<CodePart> {
 // A set as a node: a single code point is just that, and a set is negated
 // where that makes it shorter, as for [^a] or \D.
 let setNode(ranges: List<Int>): RegexNode {
-  if (ranges.length == 2 && ranges[0] == ranges[1]) {
+  if (ranges.length == 2 && ranges[0] == ranges[1] && isCodePoint(ranges[0])) {
     return new CodePoints(String.fromCodePoint(ranges[0]) orelse panic());
   }
   let others = complement(ranges);
@@ -206,7 +210,8 @@ let isOctalDigit(c: Char): Boolean {
   c >= char"0" && c <= char"7"
 }
 
-// RE2's capture names, ASCII only, which every RE2 version accepts.
+// RE2's capture names, ASCII only, as Go's RE2 has them, though C++'s also
+// takes letters and digits past ASCII. They may repeat.
 let isGroupName(name: String): Boolean {
   if (name.isEmpty) {
     return false;
@@ -218,6 +223,35 @@ let isGroupName(name: String): Boolean {
   }
   true
 }
+
+// How many copies of what's innermost a node's repeats make, at most, as
+// RE2 counts them, where {0} counts as one.
+let copiesOf(node: RegexNode): Int {
+  when (node) {
+    is Repeat -> copiesOfRepeat(node.min, node.max) * copiesOf(node.item);
+    is Sequence -> mostCopiesOf(node.items);
+    is Or -> mostCopiesOf(node.items);
+    else -> 1;
+  }
+}
+
+let copiesOfRepeat(min: Int, max: Int?): Int {
+  (max ?? min).max(1)
+}
+
+let mostCopiesOf(items: List<RegexNode>): Int {
+  var most = 1;
+  for (let item of items) {
+    most = most.max(copiesOf(item));
+  }
+  most
+}
+
+// A count in a repeat, and where it ends.
+class Re2Count(public value: Int, public end: StringIndex) {}
+
+// A repeat like {2,5}, and where it ends.
+class Re2Repeat(public min: Int, public max: Int?, public end: StringIndex) {}
 
 // The flags that (?imsU) sets, which last to the end of the group.
 class Re2Flags(
@@ -236,7 +270,6 @@ class Re2Parser(public chars: String) {
   public var pos: StringIndex = String.begin;
   private var depth: Int = 0;
   private var flags: Re2Flags = new Re2Flags(false, false, false, false);
-  private let names: ListBuilder<String> = new ListBuilder<String>();
 
   // The error at index, for `throw fail(...)`.
   private fail(at: StringIndex, message: String): RegexSyntaxError {
@@ -278,8 +311,8 @@ class Re2Parser(public chars: String) {
     if (!isDone()) {
       throw fail(pos, "unmatched ')'");
     }
-    if (expandedSize(result, maxRe2Size) > maxRe2Size) {
-      throw fail(String.begin, "patterns that expand to more than ${maxRe2Size} code points and classes are not supported");
+    if (expandedSize(result, maxRe2Expanded) > maxRe2Expanded) {
+      throw fail(String.begin, "patterns whose repeats expand to more than ${maxRe2Expanded} code points and classes are not supported");
     }
     result
   }
@@ -329,33 +362,47 @@ class Re2Parser(public chars: String) {
         }
       }
     }
+    // The last piece is held back, since a repeat takes it even after flags
+    // or an empty \Q\E, as in a(?i)*, as RE2 does.
+    var last: RegexNode? = null;
     while (!isDone() && peek() != char"|" && peek() != char")") {
+      if (atQuantifier()) {
+        let piece = last;
+        if (piece == null) {
+          throw fail(pos, "nothing to repeat before '${quantifierText()}'");
+        }
+        last = try readQuantifier(piece);
+        continue;
+      }
+      let previous = last;
       if (peek() == char"\\" && secondIs(char"Q")) {
-        // \Q...\E is literal, and a repeat after it repeats its last code point.
+        // \Q...\E is literal, so a repeat after it takes its last code point.
         pos = chars.next(chars.next(pos));
-        var last: RegexNode? = null;
         while (!isDone()) {
           if (peek() == char"\\" && secondIs(char"E")) {
             pos = chars.next(chars.next(pos));
             break;
           }
-          let previous = last;
-          if (previous != null) {
-            add(previous);
+          let held = last;
+          if (held != null) {
+            add(held);
           }
           let start = pos;
-          last = try literal(start, read());
-        }
-        let final = last;
-        if (final != null) {
-          add(try readQuantifier(final));
+          last = try literal(start, try textChar(start, read()));
         }
         continue;
       }
       let atom = try readAtom();
       if (atom != null) {
-        add(try readQuantifier(atom));
+        if (previous != null) {
+          add(previous);
+        }
+        last = atom;
       }
+    }
+    let final = last;
+    if (final != null) {
+      add(final);
     }
     flush();
     if (items.length == 1) {
@@ -387,24 +434,22 @@ class Re2Parser(public chars: String) {
         End
       }
       char"\\" -> try readEscape(start);
-      char"*", char"+", char"?" -> throw fail(start, "nothing to repeat before '${charText(c)}'");
-      char"{" -> do {
-        let end = repeatEnd(start);
-        if (end != null) {
-          throw fail(start, "nothing to repeat before '${chars.slice(start, end)}'");
-        }
-        // Braces that aren't a repeat are literal.
-        try literal(start, c)
-      }
-      else -> try literal(start, c);
+      // Braces that aren't a repeat are literal, as is any other code point.
+      else -> try literal(start, try textChar(start, c));
     }
   }
 
-  // A code point as a node, under the current flags.
-  private literal(start: StringIndex, c: Char): RegexNode throws RegexSyntaxError {
+  // A code point of the pattern's own text, which must be a valid one.
+  private textChar(start: StringIndex, c: Char): Char throws RegexSyntaxError {
     if (!isCodePoint(c)) {
       throw fail(start, "invalid code point ${c.toString(16)}");
     }
+    c
+  }
+
+  // A code point as a node, under the current flags. Escapes may give
+  // surrogates, which match nothing, as in RE2.
+  private literal(start: StringIndex, c: Char): RegexNode throws RegexSyntaxError {
     setNode(try classItem([], [c, c], false, start))
   }
 
@@ -432,30 +477,51 @@ class Re2Parser(public chars: String) {
     union(ranges, item)
   }
 
-  // Where the repeat {n}, {n,}, or {n,m} that starts at index ends, or null
-  // if there isn't one there, so the brace is literal.
-  private repeatEnd(at: StringIndex): StringIndex? {
+  // The count that starts at index, as RE2 reads one: digits without a
+  // leading zero, nine at most, or null.
+  private countAt(at: StringIndex): Re2Count? {
     var i = at;
-    if (!chars.hasIndex(i) || chars[i] != char"{") {
-      return null;
-    }
-    i = chars.next(i);
-    var digits = false;
+    var value = 0;
+    var digits = 0;
     while (chars.hasIndex(i) && isAsciiDigit(chars[i])) {
+      if (digits == 9 || (digits == 1 && value == 0)) {
+        return null;
+      }
+      value = value * 10 + chars[i] - char"0";
+      digits += 1;
       i = chars.next(i);
-      digits = true;
     }
-    if (!digits) {
+    if (digits == 0) {
+      null
+    } else {
+      new Re2Count(value, i)
+    }
+  }
+
+  // The repeat {n}, {n,}, or {n,m} that starts at index, or null if there
+  // isn't one there, so the brace is literal.
+  private repeatAt(at: StringIndex): Re2Repeat? {
+    if (!chars.hasIndex(at) || chars[at] != char"{") {
       return null;
     }
+    let low = countAt(chars.next(at));
+    if (low == null) {
+      return null;
+    }
+    var max: Int? = low.value;
+    var i = low.end;
     if (chars.hasIndex(i) && chars[i] == char",") {
       i = chars.next(i);
-      while (chars.hasIndex(i) && isAsciiDigit(chars[i])) {
-        i = chars.next(i);
+      let high = countAt(i);
+      if (high == null) {
+        max = null;
+      } else {
+        max = high.value;
+        i = high.end;
       }
     }
     if (chars.hasIndex(i) && chars[i] == char"}") {
-      chars.next(i)
+      new Re2Repeat(low.value, max, chars.next(i))
     } else {
       null
     }
@@ -466,7 +532,17 @@ class Re2Parser(public chars: String) {
       return false;
     }
     let c = peek();
-    c == char"*" || c == char"+" || c == char"?" || repeatEnd(pos) != null
+    c == char"*" || c == char"+" || c == char"?" || repeatAt(pos) != null
+  }
+
+  // The quantifier at pos, as text for messages.
+  private quantifierText(): String {
+    let counted = repeatAt(pos);
+    if (counted == null) {
+      charText(peek())
+    } else {
+      chars.slice(pos, counted.end)
+    }
   }
 
   private readQuantifier(atom: RegexNode): RegexNode throws RegexSyntaxError {
@@ -479,44 +555,30 @@ class Re2Parser(public chars: String) {
       min = 1;
     } else if (matchChar(char"?")) {
       max = 1;
-    } else if (repeatEnd(pos) != null) {
-      read();
-      min = try readCount(start);
-      max = if (matchChar(char",")) {
-        if (!isDone() && isAsciiDigit(peek())) { try readCount(start) } else { null }
-      } else {
-        min
-      };
-      read();
+    } else {
+      let counted = repeatAt(pos);
+      if (counted == null) {
+        return atom;
+      }
+      min = counted.min;
+      max = counted.max;
       let most = max;
+      if (min > maxRe2Count || (most != null && most > maxRe2Count)) {
+        throw fail(start, "repeat counts above ${maxRe2Count} are not supported");
+      }
       if (most != null && min > most) {
         throw fail(start, "quantifier {${min},${most}} has min greater than max");
       }
-    } else {
-      return atom;
+      pos = counted.end;
+    }
+    if (copiesOf(atom) * copiesOfRepeat(min, max) > maxRe2Count) {
+      throw fail(start, "repeats inside repeats that make more than ${maxRe2Count} copies are not supported");
     }
     let lazy = matchChar(char"?");
     if (atQuantifier()) {
       throw fail(pos, "a repeat can't follow another repeat; put the first in (?:...)");
     }
     new Repeat(atom, min, max, lazy != flags.ungreedy)
-  }
-
-  // Digits, which repeatEnd has checked are there.
-  private readCount(start: StringIndex): Int throws RegexSyntaxError {
-    var count = 0;
-    while (!isDone() && isAsciiDigit(peek())) {
-      // Stop growing past the limit, so the count can't overflow.
-      if (count <= maxRe2Size) {
-        count = count * 10 + read() - char"0";
-      } else {
-        read();
-      }
-    }
-    if (count > maxRe2Size) {
-      throw fail(start, "repeat counts above ${maxRe2Size} are not supported");
-    }
-    count
   }
 
   // After "(": a group, a named group, or flags, which give null.
@@ -555,12 +617,6 @@ class Re2Parser(public chars: String) {
       if (!matchChar(char">") || !isGroupName(name)) {
         throw fail(start, "invalid group name");
       }
-      for (let seen of names.toList()) {
-        if (seen == name) {
-          throw fail(start, "duplicate group name ${name}");
-        }
-      }
-      names.add(name);
       return try readGroupBody(flags);
     }
     // Flags, as (?i) or (?i-s:...).
@@ -712,7 +768,7 @@ class Re2Parser(public chars: String) {
         value = value * 16 + digit;
       }
     }
-    if (!isCodePoint(value)) {
+    if (value > maxCodePoint) {
       throw fail(start, "invalid code point ${value.toString(16)}");
     }
     value
