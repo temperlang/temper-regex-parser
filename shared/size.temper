@@ -1,7 +1,11 @@
 // How big patterns get once backends expand their repeats, which the
 // dialects limit.
 
-let { ... } = import("std/regex");
+// Named, as std/regex also exports a RegexError, not this module's.
+let {
+  Capture, CodePart, CodePoints, CodeRange, CodeSet, Or, RegexNode, Repeat,
+  Sequence, Special, SpecialSet,
+} = import("std/regex");
 
 // How many code points and classes a node's repeats expand to, up to just
 // past max, since some backends make a copy of what a repeat like x{3} holds

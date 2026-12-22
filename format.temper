@@ -32,11 +32,12 @@ let appendCode(out: StringBuilder, code: Int, inClass: Boolean): Boolean {
 
 // std/regex doesn't export the classes behind its specials, and Temper can't
 // compare objects for identity, so this tells them apart by what they match,
-// compiling one or two small regexes. Any other special is null. std/regex
-// compiles one it doesn't know to nothing, so it matches everywhere.
+// compiling one or two small regexes, which hold no captures, so std/regex's
+// rules for them hold. Any other special is null. std/regex compiles one it
+// doesn't know to nothing, so it matches everywhere.
 let specialText(special: Special): String? {
   if (special is SpecialSet) {
-    let regex = special.compiled();
+    let regex = new Regex(special);
     // Whether it matches "5", "a", and " ".
     when ("${regex.found("5")} ${regex.found("a")} ${regex.found(" ")}") {
       "true false false" -> "\\d";
@@ -47,8 +48,8 @@ let specialText(special: Special): String? {
   } else {
     // With S as the special, whether aS matches "a" and "ab", then whether Sa
     // matches "a" and "ba".
-    let aS = new Sequence(List.of<RegexNode>(new CodePoints("a"), special)).compiled();
-    let sA = new Sequence(List.of<RegexNode>(special, new CodePoints("a"))).compiled();
+    let aS = new Regex(new Sequence(List.of<RegexNode>(new CodePoints("a"), special)));
+    let sA = new Regex(new Sequence(List.of<RegexNode>(special, new CodePoints("a"))));
     when ("${aS.found("a")} ${aS.found("ab")} ${sA.found("a")} ${sA.found("ba")}") {
       "false true false true" -> ".";
       "false false true false" -> "^";

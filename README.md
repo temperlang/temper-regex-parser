@@ -81,6 +81,8 @@ The library has four modules, so a program that uses one dialect doesn't load th
 - `temper-regex-parser/re2`: the RE2 dialect.
 - `temper-regex-parser/shared`: the errors all the dialects throw, `RegexError` and `RegexSyntaxError`, and small helpers the dialects share.
 
+`std/regex` exports a `RegexError` of its own, so a module that uses both imports at least one of them by name, as `let { RegexSyntaxError } = import("temper-regex-parser/shared")`, rather than with `let { ... }`.
+
 ### Basic Parsing
 
 ```temper
@@ -129,7 +131,7 @@ let { parseIRegexp, compileIRegexp } = import("temper-regex-parser/iregexp");
 let found = (compileIRegexp("[BR]ob") orelse panic()).found("Bob Dylan");  // true
 // JSONPath's match(): the whole text, using entire from std/regex.
 let node = parseIRegexp("1974-05-..") orelse panic();
-let matched = entire(node).compiled().found("1974-05-27");  // true
+let matched = new Regex(entire(node)).found("1974-05-27");  // true
 let offset = parseIRegexp("a{2,1}") catch (e) { e.offset };  // 1
 ```
 
@@ -161,22 +163,22 @@ let literal = escape("1+1=2?");  // "1\+1=2\?"
 Parse a regex pattern string into a RegexNode AST. Throws a `RegexSyntaxError` if it doesn't parse.
 
 #### `compile(src: String): Regex throws RegexSyntaxError`
-Parse and compile a regex pattern string into an executable Regex. Throws a `RegexSyntaxError` if it doesn't parse.
+Parse and compile a regex pattern string into an executable Regex. Throws a `RegexSyntaxError` if it doesn't parse, or at position 0 if `std/regex` can't run it the same way on every backend, as for some captures in repeats; its `cause` is `std/regex`'s error, which says why.
 
 #### `parseWith(src: String, slots: Mapped<String, RegexNode>): RegexNode throws RegexSyntaxError`
 Parse a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` if it doesn't parse.
 
 #### `compileWith(src: String, slots: Mapped<String, RegexNode>): Regex throws RegexSyntaxError`
-Parse and compile a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` if it doesn't parse.
+Parse and compile a pattern with pre-defined pattern slots. Throws a `RegexSyntaxError` as `compile` does.
 
 #### `parseIRegexp(src: String): RegexNode throws RegexSyntaxError`
-In `temper-regex-parser/iregexp`. Parse an I-Regexp into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't one. Wrap it in `std/regex`'s `entire` to match a whole text.
+In `temper-regex-parser/iregexp`. Parse an I-Regexp into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't one. Wrap it in `std/regex`'s `entire` to match a whole text. Its groups don't capture, so `new Regex(node)` compiles it, and can't fail.
 
 #### `compileIRegexp(src: String): Regex throws RegexSyntaxError`
 In `temper-regex-parser/iregexp`. Parse and compile an I-Regexp, which matches anywhere in a text. Throws a `RegexSyntaxError` if it isn't one.
 
 #### `parseRe2(src: String): RegexNode throws RegexSyntaxError`
-In `temper-regex-parser/re2`. Parse an RE2 pattern into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't RE2 or uses what this dialect rejects.
+In `temper-regex-parser/re2`. Parse an RE2 pattern into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't RE2 or uses what this dialect rejects. Its groups don't capture, so `new Regex(node)` compiles it, and can't fail.
 
 #### `compileRe2(src: String): Regex throws RegexSyntaxError`
 In `temper-regex-parser/re2`. Parse and compile an RE2 pattern, which matches anywhere in a text. Throws a `RegexSyntaxError` as `parseRe2` does.

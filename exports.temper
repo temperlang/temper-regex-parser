@@ -1,18 +1,37 @@
-let { ... } = import("std/regex");
-let { ... } = import("./shared");
+// Named imports, as std/regex and ./shared each export a RegexError.
+let {
+  Begin, Capture, CodePart, CodePoints, CodeRange, CodeSet, Digit, Dot, End,
+  Or, Regex, RegexNode, Repeat, Sequence, Space, Special, SpecialSet, Word,
+  WordBoundary,
+} = import("std/regex");
+let {
+  Char, RegexSyntaxError, charText, hexValue, isAsciiDigit, isAsciiLetter,
+  syntaxErrorAt,
+} = import("./shared");
 
 // Each of these throws a RegexSyntaxError, saying where and why, for a
-// pattern that doesn't parse.
+// pattern that doesn't parse. Compiling also throws one, at position 0, for a
+// pattern std/regex can't run the same way on every backend, as for some
+// captures in repeats; its cause is std/regex's error, which says why.
 
 export let compileWith(
   src: String,
   slots: Mapped<String, RegexNode>,
 ): Regex throws RegexSyntaxError {
-  try parseWith(src, slots).compiled()
+  try compiledOrThrow(try parseWith(src, slots))
 }
 
 export let compile(src: String): Regex throws RegexSyntaxError {
-  try parse(src).compiled()
+  try compiledOrThrow(try parse(src))
+}
+
+// A `throw new` right in the fallback, not syntaxErrorAt's, makes std's error
+// the cause.
+let compiledOrThrow(node: RegexNode): Regex throws RegexSyntaxError {
+  node.compiled() orelse throw new RegexSyntaxError(
+    0,
+    "at position 0: std/regex can't run this pattern the same way on every backend",
+  )
 }
 
 export let parseWith(

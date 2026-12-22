@@ -2,7 +2,7 @@
 
 // JSONPath's match(): the pattern matches all of the text.
 let matchesAll(pattern: String, text: String): Boolean {
-  entire(parseIRegexp(pattern) orelse panic()).compiled().found(text)
+  new Regex(entire(parseIRegexp(pattern) orelse panic())).found(text)
 }
 
 // JSONPath's search(): the pattern matches some of the text.

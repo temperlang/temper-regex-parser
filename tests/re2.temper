@@ -8,7 +8,7 @@ let re2Found(pattern: String, text: String): Boolean {
 
 // The whole text, for tests of what a pattern matches exactly.
 let re2Whole(pattern: String, text: String): Boolean {
-  entire(parseRe2(pattern) orelse panic()).compiled().found(text)
+  new Regex(entire(parseRe2(pattern) orelse panic())).found(text)
 }
 
 // The text of the first match.

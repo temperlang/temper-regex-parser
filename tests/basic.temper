@@ -13,9 +13,14 @@ test("id") {
   assert(id == expected);
 }
 
-// Import validation - both modules are well known and directly relevant
-let { ... } = import("std/regex");
+// Import validation - both modules are well known and directly relevant.
+// Named from std/regex and ../shared, which each export a RegexError.
+let {
+  Begin, Capture, CodePoints, CodeRange, CodeSet, Digit, Dot, End, Match, Or,
+  Regex, RegexNode, Repeat, Sequence, Special, Word, WordBoundary, entire,
+  optional,
+} = import("std/regex");
 let { ... } = import("..");
 let { ... } = import("../iregexp");
 let { ... } = import("../re2");
-let { ... } = import("../shared");
+let { RegexError, RegexSyntaxError } = import("../shared");

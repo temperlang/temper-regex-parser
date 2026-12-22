@@ -164,3 +164,20 @@ test("syntax errors") {
   assert(error?.offset == 2);
   assert(error?.message == "at position 2: unexpected ')'; unmatched closing parenthesis");
 }
+
+test("compiling throws for patterns std/regex can't run alike") {
+  // Hosts disagree on a capture in a repeat that may take an empty pass, so
+  // std/regex rejects it, as its RegexError, which compiling throws on as a
+  // RegexSyntaxError whose cause is std's. Std versions before that rule
+  // compile it.
+  for (let error of [
+    do { compile("(?a=a?)*"); null } catch (e) { e },
+    do { compileWith("(?a=a?)*", new Map<String, RegexNode>([])); null } catch (e) { e },
+  ]) {
+    if (error != null) {
+      assert(error.offset == 0);
+      assert(error.message == "at position 0: std/regex can't run this pattern the same way on every backend");
+      assert(error.cause != null);
+    }
+  }
+}

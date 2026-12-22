@@ -2,8 +2,15 @@
 // that mean the same on every backend. What std/regex can't say that way, such
 // as (?m)'s line anchors or \B, is an error rather than an approximation.
 
-let { ... } = import("std/regex");
-let { ... } = import("../shared");
+// Named imports, as std/regex and ../shared each export a RegexError.
+let {
+  Begin, CodePart, CodePoints, CodeRange, CodeSet, End, Or, Regex, RegexNode,
+  Repeat, Sequence, WordBoundary,
+} = import("std/regex");
+let {
+  Char, RegexSyntaxError, charText, expandedSize, hexValue, isAsciiDigit,
+  isAsciiLetter, syntaxErrorAt,
+} = import("../shared");
 
 // The largest count in {n}, {n,}, or {n,m}, and the most copies repeats
 // inside repeats may make, as in RE2.
@@ -933,5 +940,7 @@ export let parseRe2(src: String): RegexNode throws RegexSyntaxError {
 
 /** Parses and compiles an RE2 pattern, which matches anywhere in a text. */
 export let compileRe2(src: String): Regex throws RegexSyntaxError {
-  try parseRe2(src).compiled()
+  // Groups here don't capture, so std/regex's rules for captures, which
+  // compiled() checks, always hold.
+  new Regex(try parseRe2(src))
 }

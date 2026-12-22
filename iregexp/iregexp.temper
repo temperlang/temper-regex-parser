@@ -1,8 +1,15 @@
 // The I-Regexp dialect (RFC 9485), the interoperable subset of regexes that
 // JSONPath's match() and search() use.
 
-let { ... } = import("std/regex");
-let { ... } = import("../shared");
+// Named imports, as std/regex and ../shared each export a RegexError.
+let {
+  CodePart, CodePoints, CodeRange, CodeSet, Or, Regex, RegexNode, Repeat,
+  Sequence, entire,
+} = import("std/regex");
+let {
+  Char, RegexSyntaxError, charText, expandedSize, isAsciiDigit, isAsciiLetter,
+  syntaxErrorAt,
+} = import("../shared");
 
 // The largest count in {n}, {n,}, or {n,m}.
 let maxIRegexpCount = 1000;
@@ -370,5 +377,7 @@ export let parseIRegexp(src: String): RegexNode throws RegexSyntaxError {
 
 /** Parses and compiles an I-Regexp, which matches anywhere in a text. */
 export let compileIRegexp(src: String): Regex throws RegexSyntaxError {
-  try parseIRegexp(src).compiled()
+  // The dialect has no captures, so std/regex's rules for them, which
+  // compiled() checks, always hold.
+  new Regex(try parseIRegexp(src))
 }
