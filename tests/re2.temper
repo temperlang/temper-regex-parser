@@ -18,6 +18,22 @@ let re2First(pattern: String, text: String): String {
   match.full.value
 }
 
+// The first match, with captures.
+let re2Match(pattern: String, text: String): Match {
+  (compileRe2Captures(pattern) orelse panic()).find(text) ?? panic()
+}
+
+let isRe2Captures(pattern: String): Boolean {
+  do {
+    parseRe2Captures(pattern);
+    true
+  } orelse false
+}
+
+let mustParseRe2Captures(src: String): RegexNode {
+  parseRe2Captures(src) orelse panic()
+}
+
 // The error's message for an invalid pattern, or "ok".
 let re2Problem(pattern: String): String {
   do {
@@ -184,6 +200,28 @@ test("RE2 groups") {
   assert(re2Whole("a()b", "ab"));
   assert(re2Whole("(?)a", "a"));
   assert(re2Whole("(?i)", ""));
+}
+
+test("RE2 captures") {
+  // Groups capture as RE2 numbers them, by their "(", named or not, as g1,
+  // g2, and so on; (?:...) and flag groups don't.
+  let nested = mustParseRe2Captures(raw"(a(?P<x>b)(?:c))(?i:d)") as Sequence;
+  let outer = nested.items[0] as Capture;
+  assert(outer.name == "g1");
+  assert(((outer.item as Sequence).items[1] as Capture).name == "g2");
+  assert(nested.items.length == 2);
+  assert((mustParseRe2Captures("()") as Capture).name == "g1");
+  let match = re2Match(raw"(\w+)@(?<host>x)?", "at user@ and");
+  assert(match.full.value == "user@");
+  assert((match.groups["g1"] orelse panic()).value == "user");
+  assert(!match.groups.has("g2"));
+  // A capture's repeats still count toward RE2's limit on copies.
+  assert(re2Problem("(?:a{100}){11}") != "ok");
+  assert(!isRe2Captures("(a{100}){11}"));
+  // A capture std/regex can't run alike on every backend fails to compile.
+  assert(isRe2Captures("(a?)*"));
+  assert(!(do { compileRe2Captures("(a?)*"); true } orelse false));
+  assert(re2Match("(a)+", "aa").full.value == "aa");
 }
 
 test("RE2 Perl classes") {

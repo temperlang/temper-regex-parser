@@ -54,7 +54,7 @@ This library parses regex pattern syntax and builds structured `RegexNode` objec
 - `.` matches any code point but `\n`, and `\n` too under `(?s)`.
 - `^` and `\A` match at the start of the text, and `$` and `\z` only at its very end, not before a final `\n`. `\b` is an ASCII word boundary.
 - Flags: `(?i)`, `(?s)`, `(?U)` (which swaps `x*` and `x*?`), and `(?m)` where no `^` or `$` follows, combined and cleared as in `(?i-s)`, alone to the end of the group or in `(?i:...)`. `(?i)` folds ASCII letters as RE2 does, so `k` also matches the Kelvin sign (U+212A) and `s` the long s (U+017F).
-- Groups `(...)`, `(?:...)`, `(?P<name>...)`, and `(?<name>...)`. Names must be ASCII letters, digits, or `_`, as in Go's RE2 (C++'s also takes letters past ASCII), and may repeat. No group captures: `matches()` needs no captures.
+- Groups `(...)`, `(?:...)`, `(?P<name>...)`, and `(?<name>...)`. Names must be ASCII letters, digits, or `_`, as in Go's RE2 (C++'s also takes letters past ASCII), and may repeat. No group captures, as `matches()` needs none, except with `parseRe2Captures`, where each captures as RE2 numbers it, by its `(`, named or not, as `std/regex` captures `g1`, `g2`, and so on.
 - Classes like `[a-z]` and `[^a-z]`, where `]` first and `-` first, last, or after a range are literal, with Perl classes `\d`, `\s` (`[\t\n\f\r ]`), and `\w` and their negations, all ASCII, and POSIX classes like `[[:alpha:]]` and `[[:^alpha:]]`.
 - Repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`, each optionally lazy with `?`. A brace that doesn't start one, as in `a{,3}`, or `a{01}` with its leading zero, is literal. A repeat can't directly follow another, as in `a**`, but after flags it repeats what came before them, as `a(?i)*` does.
 - Escapes `\a`, `\f`, `\t`, `\n`, `\r`, `\v`, octal like `\012`, `\x41`, `\x{1F600}` (surrogates like `\x{D800}` match nothing), `\` before ASCII punctuation, and `\Q...\E` for literal text.
@@ -179,6 +179,12 @@ In `temper-regex-parser/iregexp`. Parse and compile an I-Regexp, which matches a
 
 #### `parseRe2(src: String): RegexNode throws RegexSyntaxError`
 In `temper-regex-parser/re2`. Parse an RE2 pattern into a node that matches it anywhere in a text. Throws a `RegexSyntaxError` if it isn't RE2 or uses what this dialect rejects. Its groups don't capture, so `new Regex(node)` compiles it, and can't fail.
+
+#### `parseRe2Captures(src: String): RegexNode throws RegexSyntaxError`
+In `temper-regex-parser/re2`. As `parseRe2`, but each group captures, as `g1`, `g2`, and so on, numbered by its `(` as RE2 numbers groups, named or not, for functions that need captures, as CEL's `regex.extract`. Compile it with `compiled()`, which throws for captures in repeats that `std/regex` can't run the same way on every backend.
+
+#### `compileRe2Captures(src: String): Regex throws RegexSyntaxError`
+In `temper-regex-parser/re2`. Parse with `parseRe2Captures` and compile. Throws a `RegexSyntaxError` as `parseRe2` does, or at position 0, with `std/regex`'s reason, for captures it can't run the same way on every backend.
 
 #### `compileRe2(src: String): Regex throws RegexSyntaxError`
 In `temper-regex-parser/re2`. Parse and compile an RE2 pattern, which matches anywhere in a text. Throws a `RegexSyntaxError` as `parseRe2` does.

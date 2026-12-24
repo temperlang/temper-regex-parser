@@ -4,8 +4,8 @@
 
 // Named imports, as std/regex and ../shared each export a RegexError.
 let {
-  Begin, CodePart, CodePoints, CodeRange, CodeSet, End, Or, Regex, RegexNode,
-  Repeat, Sequence, WordBoundary,
+  Begin, Capture, CodePart, CodePoints, CodeRange, CodeSet, End, Or, Regex,
+  RegexCaptureError, RegexNode, Repeat, Sequence, WordBoundary,
 } = import("std/regex");
 let {
   Char, RegexSyntaxError, charText, expandedSize, hexValue, isAsciiDigit,
@@ -238,6 +238,7 @@ let copiesOf(node: RegexNode): Int {
     is Repeat -> copiesOfRepeat(node.min, node.max) * copiesOf(node.item);
     is Sequence -> mostCopiesOf(node.items);
     is Or -> mostCopiesOf(node.items);
+    is Capture -> copiesOf(node.item);
     else -> 1;
   }
 }
@@ -273,9 +274,11 @@ class Re2Flags(
 ) {}
 
 // Parses RE2 patterns, throwing a RegexSyntaxError at the first error.
-class Re2Parser(public chars: String) {
+// With `captures`, groups capture, as g1, g2, and so on.
+class Re2Parser(public chars: String, public captures: Boolean = false) {
   public var pos: StringIndex = String.begin;
   private var depth: Int = 0;
+  private var groups: Int = 0;
   private var flags: Re2Flags = new Re2Flags(false, false, false, false);
 
   // The error at index, for `throw fail(...)`.
@@ -594,7 +597,7 @@ class Re2Parser(public chars: String) {
       throw fail(start, "groups nested more than ${maxRe2Depth} deep are not supported");
     }
     if (!matchChar(char"?")) {
-      return try readGroupBody(flags);
+      return try readCapture();
     }
     if (isDone()) {
       throw fail(pos, "missing ')'");
@@ -614,8 +617,8 @@ class Re2Parser(public chars: String) {
         }
       }
       read();
-      // Names are checked, but groups don't capture: matches() needs no
-      // captures, and std/regex's capture names are narrower than RE2's.
+      // Names are checked, but captures are numbered, as std/regex's
+      // capture names are narrower than RE2's and may not repeat.
       let nameStart = pos;
       while (!isDone() && peek() != char">") {
         read();
@@ -624,7 +627,7 @@ class Re2Parser(public chars: String) {
       if (!matchChar(char">") || !isGroupName(name)) {
         throw fail(start, "invalid group name");
       }
-      return try readGroupBody(flags);
+      return try readCapture();
     }
     // Flags, as (?i) or (?i-s:...).
     var foldCase = flags.foldCase;
@@ -671,6 +674,16 @@ class Re2Parser(public chars: String) {
       }
       sawFlag = true;
     }
+  }
+
+  // A capturing group's body, numbered by its "(", as RE2 numbers them.
+  private readCapture(): RegexNode throws RegexSyntaxError {
+    if (!captures) {
+      return try readGroupBody(flags);
+    }
+    groups += 1;
+    let name = "g${groups.toString()}";
+    new Capture(name, try readGroupBody(flags))
   }
 
   // A group's branches and its ")", under the given flags, which end with it.
@@ -929,13 +942,40 @@ class Re2Parser(public chars: String) {
 
 /**
  * Parses an RE2 pattern into a node that matches it anywhere in a text, as
- * CEL's matches() does. Groups don't capture. Throws for patterns that aren't
- * RE2, and for what std/regex can't express the same way on every backend:
+ * CEL's matches() does. Groups don't capture; parseRe2Captures's do. Throws
+ * for patterns that aren't RE2, and for what std/regex can't express the same way on every backend:
  * `^` and `$` under `(?m)`, `\B`, Unicode classes like `\pL`, and `(?i)` on
  * code points past ASCII.
  */
 export let parseRe2(src: String): RegexNode throws RegexSyntaxError {
   try new Re2Parser(src).readAll()
+}
+
+/**
+ * Parses an RE2 pattern as parseRe2 does, but with its groups capturing, as
+ * std/regex captures named g1, g2, and so on, numbered by their "(" as RE2
+ * numbers them, named or not.
+ */
+export let parseRe2Captures(src: String): RegexNode throws RegexSyntaxError {
+  try new Re2Parser(src, true).readAll()
+}
+
+/**
+ * Parses and compiles an RE2 pattern with its groups capturing. Throws, at
+ * position 0, for captures std/regex can't run the same way on every backend,
+ * as some in repeats, saying why as std/regex does.
+ */
+export let compileRe2Captures(src: String): Regex throws RegexSyntaxError {
+  let node = try parseRe2Captures(src);
+  do {
+    node.compiled()
+  } catch (e) {
+    let problem = when (e) {
+      is RegexCaptureError -> e.problem;
+      else -> "std/regex can't run this pattern the same way on every backend";
+    };
+    throw new RegexSyntaxError(0, "at position 0: ${problem}")
+  }
 }
 
 /** Parses and compiles an RE2 pattern, which matches anywhere in a text. */
